@@ -1,0 +1,7 @@
+\chapter*{ABSTRACT}
+\phantomsection
+\addcontentsline{toc}{chapter}{ABSTRACT}
+
+Modern Linux systems run diverse workloads whose CPU bursts range from microseconds to many milliseconds, yet the default EEVDF scheduler gives every normal task the same requested slice of 2.8 ms, although that request also sets each task’s virtual deadline. This project predicts, at every wakeup, how long a task will run before it sleeps again, and uses that prediction as its request. An eBPF tracer, procwatch, recorded 97 captures of 90 s across six workload families and four load levels, giving 88.1 million labelled wakeups. A 21-32-32-1 multilayer perceptron, BurstNet, trained on 21 history and kernel-state inputs, reaches a mean absolute error of 0.233 log2 on held-out captures, against 0.314 for the best simple baseline. The network runs inside a loadable kernel module in integer arithmetic, matches the Python model on 99.7 \% of wakeups and costs 545–870 ns per prediction. A pre-planned experiment of 160 runs found the module’s own cost unmeasurable. The predicted requests cut tail latency but raised median latency and lowered throughput, because in EEVDF an accurate long prediction also delays the task’s deadline.
+
+\bigskip\vspace{1em}\noindent\textit{\textbf{Keywords}}: \textit{Burst prediction, CPU scheduling, earliest eligible virtual deadline first, eBPF, kernel module, Linux scheduler, neural network}

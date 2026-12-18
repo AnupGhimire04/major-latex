@@ -1,0 +1,35 @@
+\chapter{INTRODUCTION}
+
+\section{Background}
+
+Linux runs on desktops, servers, embedded devices and cloud platforms, and its CPU scheduler decides which runnable task gets a processor and for how long. Since version 6.6 the fair scheduling class uses the Earliest Eligible Virtual Deadline First (EEVDF) algorithm, which replaced the Completely Fair Scheduler (CFS). EEVDF keeps the fairness of CFS but adds a per-task request: the amount of CPU time a task asks for each time it runs. The request decides two things at once, how long the task may run before it can be preempted and how early its virtual deadline falls.
+
+In the stock kernel every normal task receives the same default request, a base slice of 2.8 ms on the eight-thread test machine. Real workloads differ widely. Message-passing and I/O threads run for microseconds before sleeping, periodic video or game threads for a few milliseconds per period, and compiler jobs for tens of milliseconds. A single fixed request is therefore too long for some tasks and too short for others.
+
+This project replaces the fixed request with a learned one. A small neural network, BurstNet, predicts at every wakeup how long the task will run before it next sleeps, using the task’s own history and the kernel’s state at that moment. A loadable kernel module runs the network and writes the prediction into the task’s request.
+
+\section{Motivation}
+
+EEVDF exposes each task’s request through the field se.slice, so a task’s slice and deadline can be changed without replacing the scheduler or patching the kernel. A loadable module that sets this field can be inserted, measured and removed on a running system, while the stock scheduler stays in control of every decision. The motivation of this project is to test, under controlled and repeatable conditions, whether a trace-driven prediction of each task’s next CPU burst can be computed cheaply inside the kernel, and whether using it as the request improves latency and throughput on real workloads.
+
+\section{Problem Statement}
+
+The default EEVDF scheduler gives every normal task the same request regardless of how long the task actually runs. Because the request also sets the virtual deadline, a request that does not match the task’s real burst can delay short interactive tasks, cause extra preemptions of long tasks, and increase response latency under heavy load. Earlier learning-based approaches mostly worked offline. There is a need to predict each task’s next burst online, inside the kernel, and to measure the effect of using that prediction as its request.
+
+\section{Objectives}
+
+The primary objectives of this project are:
+
+\begin{itemize}
+
+\item To collect Linux kernel traces and train a neural network, BurstNet, that predicts a task’s next CPU burst.
+
+\item To run BurstNet inside a kernel module that sets each task’s EEVDF request, and compare it with the default Linux scheduler.
+
+\end{itemize}
+
+\section{Scope of the Project}
+
+The project targets normal, fair-class user threads on one fixed laptop running a pinned Arch Linux 7.3.5 kernel with the stock EEVDF scheduler. Kernel threads and real-time or deadline tasks are never touched. Training data comes from six workload families, namely periodic, request-response, compile, message-passing, I/O and interactive, run against synthetic background load at four levels. The evaluation covers four benchmarks at two load levels.
+
+The project does not replace any Linux scheduling class or change how EEVDF selects the next task. It changes only the request each task carries, and it tests one policy: the request equals the predicted burst. It is a prototype and a measured evaluation of that policy, not a general-purpose scheduler for every system.

@@ -1,0 +1,78 @@
+\chapter{RESULTS AND ANALYSIS}
+
+This chapter presents the results: the accuracy of BurstNet against simple baselines, the agreement and cost of the in-kernel module, and experiment 01, which measured the effect of the predicted requests on real benchmarks. Together they show whether the pipeline works as intended and whether this request policy pays off.
+
+\section{Model Selection and Prediction Accuracy}
+
+Table 6-1 shows the four candidate sizes; the 21-32-32-1 network had the lowest validation error and was chosen.
+
+\begin{table}[H]\centering
+\caption{Candidate network sizes}
+\small\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}Xcc@{}}
+\toprule
+\textbf{Candidate} & \textbf{MACs} & \textbf{Validation MAE (log2)} \\
+\midrule
+21-8-1 & 176 & 0.2012 \\
+21-16-1 & 352 & 0.2019 \\
+21-16-16-1 & 608 & 0.1996 \\
+21-32-32-1 (chosen) & 1,728 & 0.1913 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\reportfigure{6-1}{Training and validation L1 loss per epoch for each candidate}
+
+Error is the mean absolute log2 error per family, averaged equally over the six families.
+
+\begin{table}[H]\centering
+\caption{Prediction error against baselines (MAE, log2)}
+\small\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}Xccc@{}}
+\toprule
+\textbf{Predictor} & \textbf{Test} & \textbf{Test-150} & \textbf{Test-mixed} \\
+\midrule
+Default request, 2.8 ms & 3.033 & 3.032 & 2.816 \\
+Global median & 0.549 & 0.572 & 0.733 \\
+Linear regression & 0.389 & 0.408 & 0.434 \\
+EWMA, $\alpha$ 1/8 & 0.346 & 0.352 & 0.372 \\
+Previous burst & 0.314 & 0.330 & 0.367 \\
+EWMA, $\alpha$ 1/2 & 0.314 & 0.325 & 0.351 \\
+BurstNet & 0.233 & 0.256 & 0.308 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+BurstNet beats every baseline on all three test sets, including the unseen load and the unseen mix. On the test set 93.2 \% of predictions are within a factor of 2 of the actual burst. Only 5.2 \% of predictions are more than 2$\times$ too short. Per family, it is strongest on compile (0.559 against 0.781 for the best baseline) and interactive work (0.306 against 0.327), but trails a task’s own history on request-response (0.169 against 0.134 for the previous burst) and periodic (0.343 against 0.325 for the slow EWMA). Compile shows a band near 2 ms, the guess for new processes with no history. Leave-one-family-out tests showed that it carries over to unseen compile and interactive work, but not to periodic or request-response, where a task’s own last bursts predict best. I/O and message-passing are trivial, since nearly all their bursts sit at the floor.
+
+\reportfigure{6-2}{Actual burst against predicted request on the test set}
+
+\section{Kernel Parity and Inference Cost}
+
+A practical in-kernel predictor must reproduce the trained model and cost far less than the bursts it predicts. Three checks compared the integer network with the Python model.
+
+\begin{table}[H]\centering
+\caption{Checks that the kernel matches the model}
+\small\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}p{.39\linewidth}X@{}}
+\toprule
+\textbf{Check} & \textbf{Result} \\
+\midrule
+Integer vs float network, in Python & Mean difference 0.002 log2, max 0.026, over 4.4M wakeups \\
+Header compiled in user space vs Python integer model & 0 mismatches on 50,000 real and random inputs \\
+Parity 3: module and procwatch live & PASS: 99.68 \% of wakeups matched \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The first live parity run failed on the time inputs because the module had been loaded before the tracer, so their clocks differed. Attaching the tracer first and allowing a 2 $\mu$s tolerance fixed it, and both later runs passed, with every input within tolerance on at least 99.9 \% of wakeups.
+
+The cost per prediction was 545 ns during parity, 617 ns during 276 s of live desktop use with 1.44 million predictions (0.3 \% of one CPU), and 680–870 ns under experiment load. During live use 94.7 \% of requests set were under 0.5 ms, 4.5 \% were 0.5–2 ms and under 1 \% were 2 ms or longer. The desktop stayed smooth and the kernel log stayed clean. These results show that the integer network is a faithful copy of the trained model and that its cost is well below one microsecond, so inference itself cannot explain any change in benchmark results.
+
+\section{Experiment 01 and Analysis}
+
+All 160 runs of experiment 01 were accepted. The dry run showed no change from the module not being loaded in 7 of 8 cells, so the module’s own cost is not measurable. The comparisons of interest are therefore BurstNet against the dry run, and BurstNet against a constant 0.25 ms request, each judged by a ratio of medians with a bootstrap interval.
+
+Because the network’s requests are mostly short, its effect resembles that of shorter requests in general. Tail latency fell: schbench p99 request latency dropped by 17 \% and periodic wake lateness p99 by 74 \%. Typical latency and throughput suffered: schbench median latency rose by 41–50 \%, aquarium frame rate fell by 5 \% at 200 \% load, and more periods were missed at 200 \%. Against a constant 0.25 ms request, BurstNet was gentler on graphics but worse on periodic work.
+
+A follow-up check found the cause. In EEVDF the request also sets the deadline, so an accurate prediction of a long burst makes that task wait longer after it wakes. Accuracy alone therefore does not translate into better scheduling: the pipeline works and is cheap, but this policy does not pay.

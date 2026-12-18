@@ -1,0 +1,61 @@
+\appendix
+\chapter{APPENDICES}
+
+\section{PROJECT SCHEDULE}
+
+\reportfigure{A-1}{Gantt Chart for project implementation}
+
+\section{BUDGET ESTIMATION}
+
+\begin{table}[H]\centering
+\caption{Estimated project budget}
+\small\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}cXr@{}}
+\toprule
+\textbf{S.N.} & \textbf{Budget Item} & \textbf{Estimated Cost (NPR)} \\
+\midrule
+1 & Internet and cloud-based reference access & 2,500 \\
+2 & Software tools and libraries & 2,500 \\
+3 & Data storage and backup devices & 4,000 \\
+4 & Documentation, report printing, and binding & 5,000 \\
+5 & Miscellaneous and contingency expenses & 3,000 \\
+6 & Local and Cloud computing cost & 5,000 \\
+\multicolumn{2}{@{}l}{\textbf{Total Estimated Cost}} & 22,000 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Code Snippets}
+
+The listings below show the data path from raw trace to training row for one burst of a periodic thread (capture b1-periodic-100, thread 70391). Source listings of procwatch, features.py and burstnet\_kmod will be added with the final code.
+
+% Restore discretionary line breaks for the CSV listings only.
+\begingroup
+\hyphenpenalty=50\relax
+\exhyphenpenalty=50\relax
+\begin{lstlisting}[language={},captionpos=t,caption={Raw events that make one burst}]
+file,ts_ns,cpu,event
+switch,9256887721770,5,"70391 leaves CPU, prev_state 8193 (sleeping): its previous burst ends"
+waking,9256893007324,5,"70391 woken by 70388 (same process), task_cpu 5, nr_running 1"
+wakeup,9256893013734,5,"70391 queued on CPU 5, nr_running 2"
+switch,9256893028542,5,"70391 enters CPU 5 (replaces 70388): run 1 starts"
+switch,9256895853687,5,"70391 leaves, prev_state 0 (still runnable): preempted by 70388"
+switch,9256899966089,5,"70391 enters again: run 2 starts"
+switch,9256902391514,5,"70391 leaves, prev_state 8193 (sleeping): the burst ends"
+\end{lstlisting}
+
+\begin{lstlisting}[language={},captionpos=t,caption={Raw waking line as written by procwatch}]
+ts_ns,cpu,pid,tgid,comm,waker_pid,waker_tgid,waker_comm,task_cpu,nr_running,static_prio,policy,kthread
+9256893007324,5,70391,70387,periodic,70388,70387,periodic,5,1,120,0,0
+\end{lstlisting}
+
+\begin{lstlisting}[language={},alsoletter={0123456789},captionpos=t,caption={The resulting training row (information columns, then inputs and target)}]
+family,level,block,split,pid,tgid,proc,role,cpu,event_ts,start_ts,burst_ns,n_runs,censored,wait_ns,sleep_ns
+periodic,100,1,train,70391,70387,periodic,foreground:periodic,5,9256893007324,9256893028542,5250570,2,0,21218,5285554
+
+log2_nr_running,log2_sleep,has_sleep,is_new,has_waker,waker_same_tgid,waker_idle,log2_weight,is_batch,is_idle_policy,has_hist,log2_hist_n,log2_prev1,log2_prev2,log2_prev3,log2_ewma_fast,log2_ewma_slow,log2_ewma_absdev,ewma_preempted,log2_ewma_sleep,prev_block_io,log2_burst
+1.0,22.334,1,0,1,1,0,10.0,0,0,1,12.533,22.291,22.335,22.294,22.273,22.334,20.752,0.648,21.825,0,22.324
+\end{lstlisting}
+\endgroup
+
+For this wakeup the network predicts 21.658, a request of 3.31 ms, against an actual burst of 5.25 ms: within a factor of 2, but short.

@@ -1,0 +1,21 @@
+\chapter{REMAINING TASKS}
+
+The following tasks remain to complete the proposed neural network-based adaptive CPU scheduling system:
+
+\begin{itemize}
+
+\item Separate length from urgency by using the prediction only where it cannot cost latency, for example never setting a request above the default for tasks that wake often, or lengthening only the requests of tasks that are not latency-sensitive.
+
+\item Train for the scheduling decision rather than the burst, by weighting the loss toward the 0.25–12 ms range or toward foreground tasks, judged on validation and fresh test captures.
+
+\item Improve prediction on periodic and request-response work, where the network trails a task’s own previous burst, by giving history inputs more weight.
+
+\item Run a fuller experiment with more repetitions per cell, so that effects smaller than about 5 \% can be resolved.
+
+\item Collect the planned desktop capture of ordinary use and repeat the tests on other hardware and with real competing applications.
+
+\item Judge any redesigned model on validation data and new test captures.
+
+\item Document the complete results, including the negative result for the current policy, in the final report.
+
+\end{itemize}

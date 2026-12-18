@@ -1,0 +1,83 @@
+\chapter{IMPLEMENTATION DETAILS}
+
+The implementation has three parts: procwatch, the eBPF tracer that records scheduler events; a capture and dataset pipeline in Python; and burstnet\_kmod, the kernel module that runs the trained network. A benchmark harness drives experiment 01. This chapter describes each of these parts and the checks that tie them together.
+
+\section{Overview}
+
+The aim of the implementation is to measure, for every wakeup on the machine, the CPU burst that follows and the state that was visible at the wakeup, and then to rebuild that state inside the kernel. procwatch therefore records switches, wakeups and exits rather than only context-switch durations. features.py rebuilds the module’s view from those events, and burstnet\_kmod keeps the same per-task history online. Because both sides compute the same inputs, the network trained offline can run in the kernel and its outputs can be compared wakeup by wakeup.
+
+\section{Kernel Space eBPF Tracer}
+
+procwatch is an eBPF program attached to five scheduler tracepoints through tp\_btf, so it reads typed task\_struct fields directly.
+
+\reportfigure{5-1}{Flowchart of the kernel space procwatch program}
+
+For each event it reads the timestamp and CPU and fills a fixed-size record:
+
+\begin{enumerate}
+
+\item sched\_switch: the leaving task’s pid, thread group, name, priority, policy, state and total CPU time so far, the entering task’s identity, and the run-queue length.
+
+\item sched\_waking: the woken task, its waker, the CPU it last ran on, that CPU’s run-queue length, nice level, policy and kernel-thread flag.
+
+\item sched\_wakeup and sched\_wakeup\_new: where the task was queued and whether it is newly forked.
+
+\item sched\_process\_exit: the exiting task and its total CPU time.
+
+\end{enumerate}
+
+The record is reserved in a ring buffer and submitted; if no space is free the event is counted as dropped. Bursts are not computed in the kernel: the program only records events, so that the full timeline can be rebuilt and checked offline.
+
+\section{Trace Tables}
+
+Each capture produces four event tables and metadata.
+
+\subsection{Event Tables}
+
+switch.csv, waking.csv, wakeup.csv and exit.csv hold one line per event, compressed with zstd. A meta.txt records the kernel, CPU count and procwatch’s own process id, so its events can be excluded, and config.json records every parameter, the seed and the role of every process started.
+
+\subsection{Example Burst}
+
+In capture b1-periodic-100, thread 70391 was woken by a sibling thread, ran 2,825,145 ns, was preempted, and then ran 2,425,425 ns more before sleeping. Its burst is therefore 5,250,570 ns, with one preemption in the middle; the 21,218 ns between wakeup and first run is waiting, not burst.
+
+\section{Capture Harness}
+
+The capture harness applies a fixed machine profile after every boot: turbo off, performance governor, HWP dynamic boost off and SMT on. Before each capture machine.begin checks the profile, waits until other CPU use is below 10 \% (re-measured for up to 30 s) and the package is at or below 40 $^\circ$C, and writes system.json. procwatch then starts at nice $-$10, followed by the background and foreground, and records 90 s. Captures with dropped events, failed checks or throttling are re-run; all 97 were accepted.
+
+\reportfigure{5-2}{User space procwatch reader and capture harness}
+
+\section{Kernel Module Implementation}
+
+burstnet\_kmod registers probes on sched\_waking, sched\_wakeup\_new and sched\_switch. On each switch it updates the per-task history kept in a fixed pool: previous bursts, moving averages, sleep times and preemption share. On each wakeup it builds the 21 inputs, runs the network in integer arithmetic, clamps the result to [min\_us, max\_us] and writes it to se.slice. The parameters dry\_run, min\_us and max\_us select the treatment. On unload it restores the default request of every task it touched.
+
+\section{Fixed-Point Export and Parity Checks}
+
+export\_kernel\_model.py writes the weights as a C header in Q8, Q14 and Q22 fixed point. The integer network was checked against the float model in Python, the header was compiled in user space and compared with the Python integer model, and the module was finally compared live with features.py on the same wakeups.
+
+\section{Benchmark Harness}
+
+benchmark/exp01.py performs one run at a time: restore state, pass the machine gates, load the module with the treatment’s parameters, start stress-ng and wait 5 s, run the benchmark while reading counters, then unload everything and write config.json and metrics.json. Runs with a wrong module state, a failed benchmark or a failed check are rejected.
+
+\section{Software Components}
+
+The implementation makes use of the following software technologies:
+
+\begin{itemize}
+
+\item Linux eBPF with tp\_btf scheduler tracepoints
+
+\item libbpf and the BPF ring buffer
+
+\item POSIX threads for the CSV reader
+
+\item zstd compression
+
+\item Python, pandas and NumPy (features.py)
+
+\item PyTorch for training
+
+\item Loadable kernel module with fixed-point inference
+
+\end{itemize}
+
+Together, these components link tracing, offline learning and in-kernel inference into one reproducible pipeline.

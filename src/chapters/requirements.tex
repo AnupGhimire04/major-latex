@@ -1,0 +1,87 @@
+\chapter{REQUIREMENT ANALYSIS}
+
+The proposed system needs software and hardware resources for workload tracing, dataset construction, model training, in-kernel inference and benchmarking. The requirements of the system are grouped into functional and non-functional requirements as follows.
+
+\section{Functional Requirements}
+
+The proposed system shall satisfy the following functional requirements:
+
+\begin{itemize}
+
+\item Run six workload families against controlled background load to generate scheduler traces.
+
+\item Record every context switch, wakeup and exit with an eBPF tracer, rejecting captures that drop events.
+
+\item Convert traces into one row per wakeup holding 21 inputs and the burst as target, computed exactly as the kernel module computes them.
+
+\item Train a supervised neural network regression model that predicts the next CPU burst in log2 nanoseconds.
+
+\item Export the trained network as fixed-point integer weights for use inside the kernel.
+
+\item At every wakeup of a fair-class user thread, compute the inputs, run the network and write the clamped prediction to the task’s EEVDF request.
+
+\item Restore the default request of every touched task when the module is unloaded.
+
+\item Compare the module on benchmarks with the default scheduler and a constant short request.
+
+\end{itemize}
+
+\section{Non-Functional Requirements}
+
+The proposed system shall satisfy the following non-functional requirements:
+
+\begin{itemize}
+
+\item The module shall add negligible cost at each wakeup, well under one microsecond per prediction.
+
+\item The in-kernel network shall reproduce the Python model on almost every wakeup.
+
+\item The module shall never touch kernel threads or real-time and deadline tasks, and shall be removable at any time without leaving changed requests behind.
+
+\item Every capture and benchmark run shall start from a checked machine state, with a fixed CPU profile and temperature and busy gates.
+
+\item Every capture and run shall be reproducible from its recorded configuration, seed and git commit.
+
+\item The model shall be retrainable and re-exportable without changes to the module code.
+
+\item The implementation shall use open-source tools, including eBPF, Python, PyTorch and standard Linux benchmarks.
+
+\end{itemize}
+
+\section{Software and Hardware Requirements}
+
+\subsubsection*{Software Requirements}
+
+\begin{itemize}
+
+\item Linux 7.3.5 (Arch Linux) with stock EEVDF: Pinned for the whole project, with sched\_ext disabled; the target for both the tracer and the kernel module.
+
+\item eBPF, libbpf and tp\_btf tracepoints: Used by procwatch to record typed scheduler events with low overhead.
+
+\item Python 3.14: Used for dataset construction, training, fixed-point export, benchmark control and result analysis.
+
+\item PyTorch: Used only for training the BurstNet network.
+
+\item pandas and NumPy: Used to build and sample the 88.1 million-row dataset.
+
+\item GCC 16.2.1 and kernel headers: Used to build the burstnet\_kmod module.
+
+\item stress-ng 0.22.02, schbench, fio 3.43, perf 7.3.4, Chromium 158 and mpv 0.42: Generate the foreground workloads and the background load.
+
+\item Git and GitHub: Version control; every capture records its commit.
+
+\end{itemize}
+
+\subsubsection*{Hardware Requirements}
+
+\begin{itemize}
+
+\item Lenovo ThinkPad L380: Intel Core i5-8250U with 4 cores and 8 threads, on AC power.
+
+\item 7.9 GB RAM: Enough for trace processing at about 0.75 GB per million context switches.
+
+\item At least 20 GB storage: The compressed traces alone occupy 5.9 GB.
+
+\item CPU with frequency control: Turbo off, performance governor and HWP dynamic boost off, so that timing is repeatable from one capture or run to the next.
+
+\end{itemize}
