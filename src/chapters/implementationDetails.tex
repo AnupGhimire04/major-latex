@@ -42,6 +42,55 @@ m_{\mathrm{new}}=m+\alpha(b-m).
 \end{equation}
 The first completed burst initialises both averages. The fast average uses \(\alpha=1/2\), while the slow average uses \(\alpha=1/8\). For example, if both averages are initially 2~ms and the next burst lasts 6~ms, the updated values are 4~ms and 2.5~ms. The difference gives the network an indication of a recent change in the thread's behaviour.
 
+The complete list of the 21 inputs, in the order used by the dataset builder and the kernel module, is given in Table~\ref{tab:burstnet-features}. All inputs are computed at the moment the kernel module predicts: at \texttt{sched\_waking} for an ordinary wakeup, or at \texttt{sched\_wakeup\_new} for a new task. They use only information the module has at that moment, so the dataset and the kernel compute exactly the same values. The burst history uses only bursts that ended before this wakeup. The mean \(\mu\) and standard deviation \(\sigma\) are those of the training set, as stored in the model.
+
+{\small
+\renewcommand{\arraystretch}{1.18}
+\begin{longtable}{@{}r p{.22\linewidth} p{.44\linewidth} r r@{}}
+\caption{The 21 BurstNet inputs}\label{tab:burstnet-features}\\
+\toprule
+\textbf{\#} & \textbf{Input} & \textbf{Meaning} & \textbf{Mean $\mu$} & \textbf{Std $\sigma$} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{\#} & \textbf{Input} & \textbf{Meaning} & \textbf{Mean $\mu$} & \textbf{Std $\sigma$} \\
+\midrule
+\endhead
+\bottomrule
+\endlastfoot
+\multicolumn{5}{@{}l}{\textit{System state}} \\
+1 & \texttt{log2\_nr\_running} & $\log_2(1+{}$number of runnable tasks on the CPU the task last ran on$)$; for a new task, on the CPU it was placed on & 1.12 & 0.83 \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{This wakeup}} \\
+2 & \texttt{log2\_sleep} & $\log_2(1+{}$time since the task last stopped running$)$ & 18.20 & 6.19 \\
+3 & \texttt{has\_sleep} & 1 if the task has been seen to stop running before & 0.97 & 0.18 \\
+4 & \texttt{is\_new} & 1 for the first wakeup of a newly created task & 0.03 & 0.16 \\
+5 & \texttt{has\_waker} & 1 if the waking task is known (1 in all the training data) & 1.00 & 1 \\
+6 & \texttt{waker\_same\_tgid} & 1 if woken by a thread of the same process (for a new task: by its parent's process) & 0.20 & 0.40 \\
+7 & \texttt{waker\_idle} & 1 if woken while the CPU was idle, i.e.\ from an interrupt (timer, device) & 0.14 & 0.35 \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{Task properties}} \\
+8 & \texttt{log2\_weight} & $\log_2$ of the kernel's load weight for the task's nice level (nice 0 $\rightarrow$ 1024 $\rightarrow$ 10) & 9.11 & 2.15 \\
+9 & \texttt{is\_batch} & 1 if the policy is \texttt{SCHED\_BATCH} & 0.09 & 0.28 \\
+10 & \texttt{is\_idle\_policy} & 1 if the policy is \texttt{SCHED\_IDLE} & 0.06 & 0.23 \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{Burst history}} \\
+11 & \texttt{has\_hist} & 1 if at least one earlier burst of this task was measured & 0.97 & 0.18 \\
+12 & \texttt{log2\_hist\_n} & $\log_2(1+{}$number of earlier bursts$)$ & 9.88 & 4.56 \\
+13 & \texttt{log2\_prev1} & $\log_2(1+{}$previous burst$)$ & 15.11 & 3.51 \\
+14 & \texttt{log2\_prev2} & $\log_2(1+{}$burst before that$)$ & 14.83 & 3.97 \\
+15 & \texttt{log2\_prev3} & $\log_2(1+{}$third-last burst$)$ & 14.60 & 4.28 \\
+16 & \texttt{log2\_ewma\_fast} & $\log_2(1+{}$fast moving average of bursts, $\alpha=1/2)$ & 15.40 & 3.63 \\
+17 & \texttt{log2\_ewma\_slow} & $\log_2(1+{}$slow moving average of bursts, $\alpha=1/8)$ & 15.61 & 3.73 \\
+18 & \texttt{log2\_ewma\_absdev} & $\log_2(1+{}$moving average, $\alpha=1/8$, of $|$burst $-$ slow average$|)$: how much the bursts vary & 13.55 & 4.77 \\
+19 & \texttt{ewma\_preempted} & Moving average, $\alpha=1/8$, of ``the burst was preempted at least once'' (0--1) & 0.08 & 0.18 \\
+20 & \texttt{log2\_ewma\_sleep} & $\log_2(1+{}$moving average, $\alpha=1/8$, of earlier sleep times$)$ & 19.13 & 6.71 \\
+21 & \texttt{prev\_block\_io} & 1 if the previous burst ended in uninterruptible sleep, usually disk I/O & 0.23 & 0.42 \\
+\end{longtable}
+}
+
+In \(\log_2\) units, 15 corresponds to about 33~\(\mu\)s, 18 to about 0.26~ms and 20 to about 1~ms. The input \texttt{has\_waker} is 1 in every row, so it carries no information; its \(\sigma\) is 0 and is stored as 1. It is kept so that the input list matches the kernel module exactly.
+
 \subsection{Forward Computation}
 
 Each input \(x_j\) is centred and scaled using its training mean \(\mu_j\) and standard deviation \(\sigma_j\). A zero standard deviation is replaced by one to avoid division by zero. These statistics are saved with the model and used for all subsequent inputs. With \(z_j=(x_j-\mu_j)/\sigma_j\), the network computes

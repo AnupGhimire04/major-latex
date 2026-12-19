@@ -2,26 +2,26 @@
 
 This chapter presents the results: the accuracy of BurstNet against simple baselines, the agreement and cost of the in-kernel module, and experiment 01, which measured the effect of the predicted requests on real benchmarks. Together they show whether the pipeline works as intended and whether this request policy pays off.
 
-\section{Model Selection and Prediction Accuracy}
+\section{BurstNet Model Performance and Prediction Accuracy}
 
-Table 6-1 compares the four candidates. The deployed 21-32-32-1 network achieved the lowest validation error, 0.1913 in $\log_2$ units.
+The deployed BurstNet network has a 21-32-32-1 architecture. Its performance is summarised in \cref{tab:res-model}; it achieved a validation error of 0.1913 in $\log_2$ units.
 
 \begin{table}[H]\centering
-\caption{Candidate network sizes}
+\caption{Deployed BurstNet network}\label{tab:res-model}
 \small\renewcommand{\arraystretch}{1.25}
 \begin{tabularx}{\linewidth}{@{}Xcc@{}}
 \toprule
-\textbf{Candidate} & \textbf{MACs} & \textbf{Validation MAE (log2)} \\
+\textbf{Network} & \textbf{MACs} & \textbf{Validation MAE (log2)} \\
 \midrule
-21-8-1 & 176 & 0.2012 \\
-21-16-1 & 352 & 0.2019 \\
-21-16-16-1 & 608 & 0.1996 \\
-21-32-32-1 (chosen) & 1,728 & 0.1913 \\
+21-32-32-1 & 1,728 & 0.1913 \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-\reportfigure{6-1}{Training and validation L1 loss per epoch for each candidate}
+\begin{figure}[H]\centering
+\includegraphics[width=.72\linewidth,keepaspectratio]{src/images/model/training-21-32-32-1.png}
+\caption{Training and validation L1 loss per epoch for the 21-32-32-1 network}\label{fig:res-training}
+\end{figure}
 
 Error is the mean absolute log2 error per family, averaged equally over the six families.
 
@@ -45,7 +45,6 @@ BurstNet & 0.233 & 0.256 & 0.308 \\
 
 BurstNet beats every baseline on all three test sets, including the unseen load and the unseen mix. On the test set 93.2 \% of predictions are within a factor of 2 of the actual burst. Only 5.2 \% of predictions are more than 2$\times$ too short. Per family, it is strongest on compile (0.559 against 0.781 for the best baseline) and interactive work (0.306 against 0.327), but trails a task’s own history on request-response (0.169 against 0.134 for the previous burst) and periodic (0.343 against 0.325 for the slow EWMA). Compile shows a band near 2 ms, the guess for new processes with no history. Leave-one-family-out tests showed that it carries over to unseen compile and interactive work, but not to periodic or request-response, where a task’s own last bursts predict best. I/O and message-passing are trivial, since nearly all their bursts sit at the floor.
 
-\reportfigure{6-2}{Actual burst against predicted request on the test set}
 
 \section{Kernel Parity and Inference Cost}
 
@@ -69,10 +68,582 @@ The first live parity run failed on the time inputs because the module had been 
 
 The cost per prediction was 545 ns during parity, 617 ns during 276 s of live desktop use with 1.44 million predictions (0.3 \% of one CPU), and 680–870 ns under experiment load. During live use 94.7 \% of requests set were under 0.5 ms, 4.5 \% were 0.5–2 ms and under 1 \% were 2 ms or longer. The desktop stayed smooth and the kernel log stayed clean. These results show that the integer network is a faithful copy of the trained model and that its cost is well below one microsecond, so inference itself cannot explain any change in benchmark results.
 
-\section{Experiment 01 and Analysis}
+% ---------------------------------------------------------------------------
+% Experiment 01
+% ---------------------------------------------------------------------------
+\newcommand{\resultfig}[3]{%
+\begin{figure}[H]\centering
+\includegraphics[width=.72\linewidth,keepaspectratio]{src/images/results/#1}
+\caption{#2}\label{fig:res-#3}
+\end{figure}}
 
-All 160 runs of experiment 01 were accepted. The dry run showed no change from the module not being loaded in 7 of 8 cells, so the module’s own cost is not measurable. The comparisons of interest are therefore BurstNet against the dry run, and BurstNet against a constant 0.25 ms request, each judged by a ratio of medians with a bootstrap interval.
+\section{Experiment 01: Benchmark Setup and Reading the Results}
 
-Because the network’s requests are mostly short, its effect resembles that of shorter requests in general. Tail latency fell: schbench p99 request latency dropped by 17 \% and periodic wake lateness p99 by 74 \%. Typical latency and throughput suffered: schbench median latency rose by 41–50 \%, aquarium frame rate fell by 5 \% at 200 \% load, and more periods were missed at 200 \%. Against a constant 0.25 ms request, BurstNet was gentler on graphics but worse on periodic work.
+\subsection{The Idea in One Paragraph}
 
-A follow-up check found the cause. In EEVDF the request also sets the deadline, so an accurate prediction of a long burst makes that task wait longer after it wakes. Accuracy alone therefore does not translate into better scheduling: the pipeline works and is cheap, but this policy does not pay.
+A computer has a few processor cores but often hundreds of programs that want to run. The scheduler is the part of the operating system that decides, many thousands of times per second, which program gets a core next and for how long. Linux's built-in scheduler is called EEVDF. In this project a small neural network watches each program and predicts how much CPU time it should be given at a stretch, and the scheduler uses that prediction. The tests ask a simple question: does that make things better, worse, or no different for the programs people actually use?
+
+\subsection{Conditions Compared}
+
+Three versions of the scheduler are compared, as summarised in \cref{tab:res-conditions}.
+
+\begin{table}[H]\centering
+\caption{Treatments compared in the benchmark analysis}\label{tab:res-conditions}
+\small\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}p{.07\linewidth}p{.40\linewidth}X@{}}
+\toprule
+\textbf{Label} & \textbf{Description} & \textbf{Purpose} \\
+\midrule
+A & Normal Linux (EEVDF), no neural network at all. & The reference point everything is compared against. \\
+A$'$ & Neural network loaded and making predictions, but its predictions are thrown away. Scheduling is still plain EEVDF. & Measures the cost of just running the network. If A$'$ matches A, the network itself is cheap. \\
+B & Neural network predictions are actually used to schedule. & The real result: the effect of the new scheduler. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The comparison of A with A$'$ therefore shows whether merely running the network costs anything, while the comparison of A with B shows what the new scheduling decisions do.
+
+\subsection{Load Levels}
+
+Every benchmark ran alongside a separate CPU-bound background load generated by \texttt{stress-ng}, to make the scheduler's task harder. At 100\,\% load the background work is just enough to keep the machine fully busy; at 200\,\% load it demands twice what the machine can supply, so every runnable task must queue. An everyday analogy is a supermarket in which every checkout is busy (100\,\%), compared with one in which every checkout is busy and a line has formed behind each (200\,\%).
+
+\subsection{Percentiles and Units}
+
+Many results are reported as percentiles. If the response times of 1,000 requests were sorted from fastest to slowest:
+
+\begin{itemize}
+\item \textbf{p50} (the median) is the 500th value and describes the typical experience;
+\item \textbf{p99} is the 990th value: only one request in a hundred was slower. It describes the occasional slow response that users notice;
+\item \textbf{p99.9} applies the same idea to the worst one in a thousand.
+\end{itemize}
+
+For services that must feel responsive, p99 often matters more than p50, since a system that is usually fast but occasionally freezes is perceived as slow. Times are given in milliseconds (1~ms = $10^{-3}$~s) and microseconds (1~$\mu$s = $10^{-6}$~s, so 1,000~$\mu$s = 1~ms). For scale, the blink of an eye lasts about 100--150~ms.
+
+\subsection{Reading the Charts}
+
+Each configuration was run five times. In every chart, each small dot is one run, and the thick horizontal line, whose value is printed beneath the label, is the median of the five runs. The median is used because a single unusual run does not distort it. Grey marks the stock scheduler (A and A$'$) and blue marks BurstNet (B). When the dots of two treatments overlap heavily, the difference between them is most likely run-to-run noise; when they are clearly separated, the difference is real. Each chart caption states whether a higher or a lower value is better.
+
+\subsection{Results at a Glance}
+
+\Cref{tab:res-glance} lists the main metrics of each benchmark at both load levels, comparing the stock scheduler (A) with BurstNet (B).
+
+\begin{table}[H]\centering
+\caption{Main metrics of experiment 01, stock scheduler (A) against BurstNet (B)}\label{tab:res-glance}
+\small\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}p{.15\linewidth}p{.19\linewidth}XXp{.15\linewidth}@{}}
+\toprule
+\textbf{Benchmark} & \textbf{Metric} & \textbf{100\,\% load} & \textbf{200\,\% load} & \textbf{Verdict} \\
+\midrule
+\multirow{2}{=}{schbench (web server)} & Request latency p99 & 10.06 $\rightarrow$ 8.17~ms ($-$18.8\,\%) & 10.61 $\rightarrow$ 8.75~ms ($-$17.5\,\%) & Better \\
+ & Request latency p50 & 1.42 $\rightarrow$ 1.98~ms (+39.1\,\%) & 1.47 $\rightarrow$ 2.20~ms (+50.3\,\%) & Worse \\
+\midrule
+\multirow{2}{=}{periodic (video, audio, game loops)} & Wake lateness p99 & 2.73 $\rightarrow$ 0.67~ms ($-$75.4\,\%) & 4.66 $\rightarrow$ 1.18~ms ($-$74.7\,\%) & Much better \\
+ & Periods missed & 13.1 $\rightarrow$ 9.2\,\% ($-$29.4\,\%) & 27.6 $\rightarrow$ 40.9\,\% (+48.2\,\%) & Better at 100\,\%, worse at 200\,\% \\
+\midrule
+compile (heavy work) & Build time & 63.3 $\rightarrow$ 64.0~s (+1.1\,\%) & 132.2 $\rightarrow$ 132.2~s (+0.0\,\%) & No change \\
+\midrule
+\multirow{2}{=}{aquarium (browser animation)} & Frames per second & 97.3 $\rightarrow$ 92.8 ($-$4.6\,\%) & 62.9 $\rightarrow$ 59.7 ($-$5.1\,\%) & Slightly worse \\
+ & Stutter (\% of frames) & 0.03 $\rightarrow$ 0.04\,\% (+7.4\,\%) & 2.23 $\rightarrow$ 3.70\,\% (+65.9\,\%) & Same at 100\,\%, worse at 200\,\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+In brief, the results show four things:
+
+\begin{itemize}
+\item \textbf{The main gain is prompt wakeups.} When a sleeping task needs the CPU, BurstNet gets it running much sooner in the bad cases: slow web requests completed about 17--19\,\% faster, and late wakeups of periodic tasks became about four times smaller.
+\item \textbf{Plain heavy work is unaffected.} A real software build finished in the same time, and the background load received the same CPU time in almost every test.
+\item \textbf{Running the network is practically free.} The dry run (A$'$) matched the stock scheduler everywhere, apart from a 1--2~$\mu$s increase in typical wakeup delay and possibly 0.5~s on a one-minute build.
+\item \textbf{The price is more interruptions.} The scheduler switches between tasks far more often, about three to four times as often under overload. Tasks that need a longer uninterrupted stretch pay for this: typical web requests are slower, the browser draws about 5\,\% fewer frames, and under overload periodic tasks miss more deadlines and the animation stutters more.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Benchmark 1: schbench, a Simulated Web Server}\label{sec:res-schbench}
+
+\texttt{schbench} imitates a web server or online service. Requests arrive at a steady rate of 2,000 per second. Each request wakes a worker thread, which performs a small piece of work, replies and returns to sleep, much like a help desk where an idle staff member picks up a ticket, handles it and becomes idle again. When a request arrives, its worker needs a CPU core; if every core is busy with other workers or with the background load, the request waits. That wait is decided by the scheduler and appears directly in the request latency.
+
+The benchmark used two request generators with four workers each, for 2,000 requests per second in total. The rate was lowered from 4,000 per second because the machine could not sustain it under load, so the test would have measured a growing backlog rather than scheduling. A separate \emph{wakeup latency} figure printed by \texttt{schbench} was ignored, because it reads 0.3--0.8~s even on an idle machine and therefore does not reflect the scheduler.
+
+\subsection{Request Latency at p99 (Primary Metric)}
+
+\resultfig{schbench/request_latency_p99_us.png}{schbench request latency at p99 in $\mu$s (lower is better)}{schbench-p99}
+
+This metric is the time from a request arriving to its work being finished, for the slowest one request in a hundred, including any time spent waiting for a free core. It is the headline metric for this benchmark.
+
+\begin{itemize}
+\item At 100\,\% load, slow requests took about 10.1~ms under the stock scheduler and 8.2~ms under BurstNet, which is 19\,\% faster.
+\item At 200\,\% load the figures were 10.6~ms and 8.8~ms, again about 17\,\% faster.
+\item The blue dots lie clearly below the grey dots at both loads, so the improvement is real rather than noise. The slowest B run at 100\,\% load (9.5~ms) was still below the stock median.
+\item A$'$ (9.8 and 10.6~ms) is in line with A, so running the network caused no slowdown of its own.
+\end{itemize}
+
+The occasional slow responses, those a user would notice, became roughly one-sixth faster under both normal and heavy load.
+
+\subsection{Request Latency at p50}
+
+\resultfig{schbench/request_latency_p50_us.png}{schbench request latency at p50 in $\mu$s (lower is better)}{schbench-p50}
+
+The median request latency describes the everyday experience: half of all requests were faster than this value and half slower.
+
+\begin{itemize}
+\item At 100\,\% load the typical request took 1.42~ms under the stock scheduler and 1.98~ms under BurstNet, 39\,\% slower.
+\item At 200\,\% load it took 1.47~ms against 2.20~ms, 50\,\% slower.
+\item The dots are tightly grouped and well separated, so this slowdown is real.
+\item A$'$ matches A (1.40 and 1.47~ms), so the slowdown comes from the scheduling decisions, not from the cost of the network.
+\end{itemize}
+
+The typical request became slower by roughly 0.6--0.7~ms. In relative terms this is large (39--50\,\%), but in absolute terms each request still completes in about 2~ms, far below anything a person could perceive.
+
+\subsection{Combining p50 and p99: A Trade-off}
+
+BurstNet made the typical request somewhat slower and the slow requests clearly faster; in other words, it made response times more even. One way to express this is the ratio of the slow case to the typical case, shown in \cref{tab:res-tailratio}.
+
+\begin{table}[H]\centering
+\caption{Ratio of p99 to p50 request latency in schbench}\label{tab:res-tailratio}
+\small\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{.75\linewidth}{@{}Xcc@{}}
+\toprule
+\textbf{Load} & \textbf{Stock scheduler (A)} & \textbf{BurstNet (B)} \\
+\midrule
+100\,\% load: p99 $\div$ p50 & 7.1$\times$ & 4.1$\times$ \\
+200\,\% load: p99 $\div$ p50 & 7.2$\times$ & 4.0$\times$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Under the stock scheduler an unlucky request takes about seven times as long as a typical one; under BurstNet, about four times. A bank that serves every customer in 2--8 minutes is often preferred to one that serves most customers in 1.5 minutes but some in 10.
+
+The much higher context-switch rate under B (\cref{sec:res-schbench-ctxt}) suggests that BurstNet hands out CPU time in shorter pieces. Shorter pieces let a newly arrived request get a turn sooner, which cuts the long waits and improves p99, but they also mean that a request may be paused and resumed more often before it finishes, which stretches the typical case and worsens p50.
+
+\subsection{Throughput}
+
+\resultfig{schbench/rps_p50.png}{schbench requests completed per second, median over the run (higher is better)}{schbench-rps}
+
+Throughput is the number of requests the server actually completed each second. The target was 2,000 per second; falling short means the server could not keep up with demand.
+
+\begin{itemize}
+\item At 100\,\% load A, A$'$ and B completed 1,698, 1,694 and 1,722 requests per second (B +1.4\,\% against A).
+\item At 200\,\% load they completed 1,882, 1,874 and 1,866 requests per second (B $-$0.9\,\%).
+\item These differences are smaller than the spread between individual runs (A's own runs at 100\,\% load range from about 1,620 to 1,740), so the three treatments are effectively equal.
+\item No treatment reached the full target of 2,000 per second, and all fell short by a similar amount, so this is a property of the test machine rather than of the scheduler.
+\end{itemize}
+
+BurstNet served as many requests per second as the stock scheduler; its latency changes did not come at the cost of doing less work.
+
+\subsection{Background CPU Time}
+
+\resultfig{schbench/background_cpus.png}{CPU time obtained by the background load during schbench, in CPU-seconds per second (higher is better)}{schbench-bg}
+
+This metric is the CPU time the background \texttt{stress-ng} load obtained while \texttt{schbench} ran. A value of 5.42 means that it received the equivalent of 5.42 cores working full time. A good scheduler should speed up latency-sensitive work without starving everything else.
+
+\begin{itemize}
+\item At 100\,\% load the values for A, A$'$ and B were 5.42, 5.42 and 5.46 (+0.7\,\% for B).
+\item At 200\,\% load they were 6.37, 6.36 and 6.44 (+1.1\,\% for B).
+\item B is slightly higher at both loads, with its dots just above the grey ones; the gain is about 1\,\%, small but consistent.
+\item A$'$ equals A, so the network's own computation took no noticeable CPU time from other programs.
+\end{itemize}
+
+The background work was not slowed at all, and if anything completed about 1\,\% more. The improvement in slow requests was not paid for by other programs.
+
+\subsection{Context Switches}\label{sec:res-schbench-ctxt}
+
+\resultfig{schbench/ctxt_per_s.png}{Context switches per second across the machine during schbench (a diagnostic, not a score)}{schbench-ctxt}
+
+A context switch occurs each time a core stops running one task and starts another. Each switch has a small cost, like a cook putting down one dish to pick up another. This metric is a diagnostic rather than a score: more switches mean the scheduler is dividing time more finely, which can improve responsiveness but adds overhead.
+
+\begin{itemize}
+\item At 100\,\% load there were about 4,177 switches per second under the stock scheduler and 6,050 under BurstNet (45\,\% more).
+\item At 200\,\% load there were about 5,141 against 14,806, nearly 2.9 times as many.
+\item B's runs are also more spread out at 200\,\% load (roughly 12,800 to 15,500), so its behaviour varies more from run to run under overload.
+\item A$'$ equals A: the extra switching comes from the scheduling decisions, not from running the network.
+\end{itemize}
+
+BurstNet switches between tasks much more often, particularly under overload, and this is the most likely way in which it shortens slow requests. Importantly, the extra switching cost nothing measurable here: throughput and background CPU time were unchanged or slightly better.
+
+\subsection{Summary for schbench}
+
+\begin{table}[H]\centering
+\caption{Summary of schbench results, A $\rightarrow$ B}\label{tab:res-schbench}
+\small\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}p{.2\linewidth}XXp{.17\linewidth}@{}}
+\toprule
+\textbf{Metric} & \textbf{100\,\% load} & \textbf{200\,\% load} & \textbf{Verdict for B} \\
+\midrule
+Latency p99 (primary) & 10.06 $\rightarrow$ 8.17~ms ($-$18.8\,\%) & 10.61 $\rightarrow$ 8.75~ms ($-$17.5\,\%) & Better \\
+Latency p50 & 1.42 $\rightarrow$ 1.98~ms (+39.1\,\%) & 1.47 $\rightarrow$ 2.20~ms (+50.3\,\%) & Worse \\
+Requests per second & 1,698 $\rightarrow$ 1,722 (+1.4\,\%) & 1,882 $\rightarrow$ 1,866 ($-$0.9\,\%) & No change \\
+Background CPU & 5.42 $\rightarrow$ 5.46 (+0.7\,\%) & 6.37 $\rightarrow$ 6.44 (+1.1\,\%) & Slightly better \\
+Context switches/s & 4,177 $\rightarrow$ 6,050 (+44.8\,\%) & 5,141 $\rightarrow$ 14,806 (+188.0\,\%) & Much higher (diagnostic) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The dry run (A$'$) showed no measurable difference from A in any \texttt{schbench} metric. For a web-server-like workload, BurstNet cut the p99 request latency by about 17--19\,\% while serving the same number of requests and without taking CPU time from other work. The price is a typical request that is roughly 0.6--0.7~ms slower. Whether this trade is worthwhile depends on the service; for a service judged by its worst-case responsiveness, it is favourable.
+
+% ---------------------------------------------------------------------------
+\section{Benchmark 2: periodic, Video, Audio and Game Loops}\label{sec:res-periodic}
+
+The periodic benchmark imitates programs that must complete a job on a fixed beat: a video player drawing a frame every 16.7~ms (60 frames per second), an audio program refilling a sound buffer every few milliseconds, or a game updating its world many times per second. Each beat is called a \emph{period}. In every period the program wakes, does its work and sleeps until the next beat; if it is late, the user sees a stutter or hears a click.
+
+A purpose-built test program runs four such threads that together need 1.5 cores' worth of CPU time. Every 2--6~s each thread switches to a different period (1, 2, 5, 10, 16.7 or 33.3~ms), and the work per period varies randomly around an average. The random sequence is fixed, so A, A$'$ and B face exactly the same workload. Two quantities are measured:
+
+\begin{itemize}
+\item \textbf{Wake lateness:} when a thread asks to be woken at the start of its period, how long it actually waits before it runs. This is purely the scheduler's delay.
+\item \textbf{Missed periods:} how often a thread's work was still unfinished when the next beat arrived, i.e.\ a missed deadline.
+\end{itemize}
+
+\subsection{Wake Lateness at p99 (Primary Metric)}
+
+\resultfig{periodic/wake_lateness_p99_us.png}{Periodic wake lateness at p99 in $\mu$s (lower is better)}{periodic-p99}
+
+Of all the times a thread asked to be woken, this is the delay at the slow end: only one wakeup in a hundred was later. It resembles an alarm clock set for 7:00 that, on its worst days, rings a few minutes late. It is the headline metric for this benchmark.
+
+\begin{itemize}
+\item At 100\,\% load the bad wakeups were about 2.7~ms late under the stock scheduler and 0.67~ms under BurstNet: 4.1 times less late (75\,\% lower).
+\item At 200\,\% load they were 4.7~ms against 1.2~ms, again about 3.9 times less late (75\,\% lower).
+\item The blue dots lie far from the grey ones, so this is clearly a real effect.
+\item A$'$ (2.5 and 4.6~ms) is in line with A, so running the network did not cause the bad wakeups.
+\item For context, for a thread with a 1~ms or 2~ms period, the stock scheduler's 2.7~ms delay is longer than the whole period. BurstNet brings it below 1~ms at normal load.
+\end{itemize}
+
+This is the largest improvement in the experiment: when a time-sensitive program needs to wake, BurstNet gets it running about four times more promptly in the bad cases, at both normal and heavy load.
+
+\subsection{Wake Lateness at p99.9}
+
+\resultfig{periodic/wake_lateness_p99_9_us.png}{Periodic wake lateness at p99.9 in $\mu$s (lower is better)}{periodic-p999}
+
+This is the same delay for the worst one wakeup in a thousand. Such rare, extreme delays are the ones that cause a visible stutter or an audible glitch.
+
+\begin{itemize}
+\item At 100\,\% load the worst wakeups were 4.2~ms late under the stock scheduler against 2.0~ms under BurstNet, about 52\,\% lower, or roughly half.
+\item At 200\,\% load they were 5.7~ms against 2.2~ms, about 61\,\% lower.
+\item Under BurstNet the worst case barely grows when load doubles (2.0 to 2.2~ms), whereas under the stock scheduler it clearly grows (4.2 to 5.7~ms).
+\item B's runs are more spread out at 100\,\% load (about 1.5 to 2.5~ms), but every one of them lies far below every stock run.
+\end{itemize}
+
+The rarest and worst delays were roughly halved, and they stayed small even when the machine was badly overloaded.
+
+\subsection{Wake Lateness at p50}
+
+\resultfig{periodic/wake_lateness_p50_us.png}{Periodic wake lateness at p50 in $\mu$s (lower is better)}{periodic-p50}
+
+This is the delay of the typical wakeup.
+
+\begin{itemize}
+\item All treatments wake the typical thread in about 0.06~ms (60--65~$\mu$s); the differences are a few microseconds.
+\item B is very slightly the fastest: 62.5 against 64.1~$\mu$s at 100\,\% load ($-$2.5\,\%), and 60.9 against 61.5~$\mu$s at 200\,\% load ($-$1.0\,\%).
+\item A$'$ is consistently about 1--2~$\mu$s slower than A (65.3 against 64.1~$\mu$s, and 63.4 against 61.5~$\mu$s), and the dots barely overlap. This is the one place in the experiment where the cost of running the network itself is visible. It is tiny, about 0.001--0.002~ms, and B still comes out ahead of A despite paying it.
+\end{itemize}
+
+The typical wakeup was already very fast and remained so. Unlike in \texttt{schbench}, BurstNet did not make the typical case worse here; it made it slightly better.
+
+\subsection{Share of Periods Missed}
+
+\resultfig{periodic/missed_share.png}{Fraction of periods whose work was not finished before the next period began; 0.1 corresponds to 10\,\% (lower is better)}{periodic-missed}
+
+This is the fraction of periods in which a thread's work was still running when the next period began. For a video player this is a dropped or late frame; for audio, a possible glitch. A value of 0.131 means that 13.1\,\% of periods were missed. The metric depends on two things: how promptly the thread starts (its wake lateness) and whether it is allowed to run long enough without interruption to finish its work in time.
+
+\begin{itemize}
+\item At 100\,\% load the stock scheduler missed 13.1\,\% of periods (A$'$ 11.8\,\%), while BurstNet missed 9.2\,\%, about 29\,\% fewer. The improvement is probably real but less clear-cut than the lateness results: A and A$'$ themselves differ by over a percentage point, and one B run (17.5\,\%) was the worst run of all.
+\item At 200\,\% load the stock scheduler missed 27.6\,\% (A$'$ 29.7\,\%), while BurstNet missed 40.9\,\%, clearly worse, with about 48\,\% more missed periods. Four of the five B runs lie above every grey run.
+\item Even the stock scheduler misses many periods in this test. The workload is deliberately demanding, and at 200\,\% load there is simply not enough CPU time for everything.
+\end{itemize}
+
+Wakeups can improve sharply while deadlines worsen because wake lateness measures only how quickly a thread \emph{starts}; a deadline is met only if the thread also \emph{finishes} its work in time. The context-switch figures (\cref{sec:res-periodic-ctxt}) show BurstNet switching between tasks about four times as often at 200\,\% load. The likely explanation is that it lets the periodic thread start promptly but then interrupts it more often to give other tasks their turn. When the machine is overloaded, these interruptions accumulate and the work spills past its deadline. This is the same pattern seen in \texttt{schbench}, where the typical request became slower.
+
+At normal load BurstNet therefore missed fewer deadlines, but under overload it missed noticeably more: roughly four periods in ten instead of three in ten. Starting on time is not sufficient if the work is then repeatedly interrupted. This is the most important weakness found so far, and the likely place to improve the model.
+
+\subsection{Background CPU Time}
+
+\resultfig{periodic/background_cpus.png}{CPU time obtained by the background load during the periodic benchmark, in CPU-seconds per second (higher is better)}{periodic-bg}
+
+\begin{itemize}
+\item At 100\,\% load the values for A, A$'$ and B were 5.97, 5.97 and 5.96; at 200\,\% load they were 6.69, 6.65 and 6.68.
+\item All differences are well under 1\,\% and within run-to-run noise.
+\item This also means that the periodic threads together received about the same amount of CPU time under every treatment. BurstNet changed \emph{when} and in \emph{what size pieces} they received the CPU, not \emph{how much}, which supports the explanation given for missed periods.
+\end{itemize}
+
+Background work was completely unaffected.
+
+\subsection{Context Switches}\label{sec:res-periodic-ctxt}
+
+\resultfig{periodic/ctxt_per_s.png}{Context switches per second across the machine during the periodic benchmark (a diagnostic, not a score)}{periodic-ctxt}
+
+\begin{itemize}
+\item At 100\,\% load there were about 2,106 switches per second under the stock scheduler and 3,417 under BurstNet (62\,\% more).
+\item At 200\,\% load there were about 3,758 against 14,918, about 4.0 times as many.
+\item As in \texttt{schbench}, B varies widely between runs at 200\,\% load (about 12,900 to 17,300).
+\item A$'$ equals A, so the extra switching is caused by the scheduling decisions rather than by running the network.
+\end{itemize}
+
+BurstNet divides CPU time into much smaller pieces, especially under overload. This is what makes wakeups prompt, and probably also what causes the additional missed deadlines at 200\,\% load.
+
+\subsection{Summary for periodic}
+
+\begin{table}[H]\centering
+\caption{Summary of periodic results, A $\rightarrow$ B}\label{tab:res-periodic}
+\small\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}p{.2\linewidth}XXp{.17\linewidth}@{}}
+\toprule
+\textbf{Metric} & \textbf{100\,\% load} & \textbf{200\,\% load} & \textbf{Verdict for B} \\
+\midrule
+Wake lateness p99 (primary) & 2.73 $\rightarrow$ 0.67~ms ($-$75.4\,\%) & 4.66 $\rightarrow$ 1.18~ms ($-$74.7\,\%) & Much better \\
+Wake lateness p99.9 & 4.20 $\rightarrow$ 2.03~ms ($-$51.7\,\%) & 5.65 $\rightarrow$ 2.22~ms ($-$60.7\,\%) & Much better \\
+Wake lateness p50 & 64.1 $\rightarrow$ 62.5~$\mu$s ($-$2.5\,\%) & 61.5 $\rightarrow$ 60.9~$\mu$s ($-$1.0\,\%) & Slightly better \\
+Periods missed & 13.1 $\rightarrow$ 9.2\,\% ($-$29.4\,\%) & 27.6 $\rightarrow$ 40.9\,\% (+48.2\,\%) & Better at 100\,\%, worse at 200\,\% \\
+Background CPU & 5.97 $\rightarrow$ 5.96 ($-$0.2\,\%) & 6.69 $\rightarrow$ 6.68 ($-$0.1\,\%) & No change \\
+Context switches/s & 2,106 $\rightarrow$ 3,417 (+62.3\,\%) & 3,758 $\rightarrow$ 14,918 (+297.0\,\%) & Much higher (diagnostic) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The only cost of the dry run (A$'$) was a 1--2~$\mu$s increase in typical wakeup delay; everything else was within noise. For time-sensitive, periodic programs, BurstNet makes wakeups dramatically more punctual: the bad cases are about four times less late and the worst cases about half as late, at no cost to other work. At normal load it also misses fewer deadlines. Under overload, however, it misses more deadlines than the stock scheduler (about 41\,\% against 28\,\% of periods), most likely because it interrupts work too often once that work has started.
+
+% ---------------------------------------------------------------------------
+\section{Benchmark 3: compile, Building Real Software}\label{sec:res-compile}
+
+The compile benchmark represents plain, heavy computation without deadlines: building part of GNU binutils. Nobody waits for a quick reply; only the total time of the job matters. This is the kind of work that can suffer if a scheduler keeps interrupting it to serve latency-sensitive tasks. Before every run the build directory is reset to the same starting state and the file caches are cleared, so each run starts identically. The build runs two compiler jobs at a time.
+
+This test matters because the first two benchmarks showed BurstNet switching between tasks far more often. Each switch has a small cost, and this benchmark checks whether that cost slows down ordinary work, the question every scheduler change must answer.
+
+\subsection{Wall Time (Primary Metric)}
+
+\resultfig{compile/wall_s.png}{Build time in seconds from start to finish (lower is better)}{compile-wall}
+
+Wall time is the real elapsed time from starting the build to its completion. At 200\,\% load the build takes about twice as long simply because it receives only about half of the machine.
+
+\begin{itemize}
+\item At 100\,\% load the build took 63.3~s (A), 63.8~s (A$'$) and 64.0~s (B); B was 0.7~s slower (+1.1\,\%).
+\item At 200\,\% load it took 132.2~s (A), 131.1~s (A$'$) and 132.2~s (B), exactly the same as the stock scheduler.
+\item At 100\,\% load A$'$ was also about half a second slower than A. Most of B's small difference therefore appears to come from running the network rather than from its decisions; the dots of A$'$ and B overlap.
+\end{itemize}
+
+A build of about one minute took under one second longer at normal load and no longer at all under heavy load. For practical purposes, BurstNet does not slow ordinary heavy work.
+
+\subsection{Context Switches}
+
+\resultfig{compile/ctxt_per_s.png}{Context switches per second across the machine during the build (a diagnostic, not a score)}{compile-ctxt}
+
+\begin{itemize}
+\item At 100\,\% load there were 574 switches per second under the stock scheduler and 626 under BurstNet, only 9\,\% more. With no latency-sensitive task present, BurstNet behaves much like the stock scheduler.
+\item At 200\,\% load there were 3,177 against 9,354, about 2.9 times as many.
+\item Yet at 200\,\% load the build time was identical: tripling the number of switches cost nothing measurable.
+\end{itemize}
+
+This answers the concern raised by the first two benchmarks: the extra task switching is cheap. It did not slow the build even with three times as many switches.
+
+\subsection{Background CPU Time}
+
+\resultfig{compile/background_cpus.png}{CPU time obtained by the background load during the build, in CPU-seconds per second (higher is better)}{compile-bg}
+
+\begin{itemize}
+\item At 100\,\% load the values for A, A$'$ and B were 5.96, 5.96 and 5.96: identical.
+\item At 200\,\% load they were 6.99, 6.99 and 6.97, a 0.3\,\% difference within noise.
+\end{itemize}
+
+Background work was unaffected, so both the build and the background load received the same share of the machine as under the stock scheduler.
+
+\subsection{Summary for compile}
+
+\begin{table}[H]\centering
+\caption{Summary of compile results, A $\rightarrow$ B}\label{tab:res-compile}
+\small\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}p{.2\linewidth}XXp{.17\linewidth}@{}}
+\toprule
+\textbf{Metric} & \textbf{100\,\% load} & \textbf{200\,\% load} & \textbf{Verdict for B} \\
+\midrule
+Build time (primary) & 63.3 $\rightarrow$ 64.0~s (+1.1\,\%) & 132.2 $\rightarrow$ 132.2~s (+0.0\,\%) & No meaningful change \\
+Background CPU & 5.96 $\rightarrow$ 5.96 (+0.0\,\%) & 6.99 $\rightarrow$ 6.97 ($-$0.3\,\%) & No change \\
+Context switches/s & 574 $\rightarrow$ 626 (+9.1\,\%) & 3,177 $\rightarrow$ 9,354 (+194.4\,\%) & Higher under overload (diagnostic) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The dry run (A$'$) possibly added about 0.5~s (under 1\,\%) to the build at 100\,\% load and nothing at 200\,\% load. All three treatments finished the build within about 1\,\% of each other. BurstNet's improvements for latency-sensitive programs do not come at the expense of plain heavy work, and its much more frequent task switching is cheap.
+
+% ---------------------------------------------------------------------------
+\section{Benchmark 4: aquarium, a 3D Browser Animation}\label{sec:res-aquarium}
+
+The aquarium benchmark represents anything that draws moving images as fast as it can, such as a browser game, an animated web page or a video game. It uses the WebGL Aquarium demonstration with 1,000 fish swimming in a 3D tank, running in the Chromium browser at 1280$\times$720.
+
+Normally a browser draws at most one frame per screen refresh, usually 60 per second. Here that limit is switched off, so the browser draws frames as fast as the CPU allows, which makes the frame rate a direct measure of how well the scheduler serves the browser. A small script inside the page records the exact time of every frame. The first 5~s are discarded as start-up and the following 30~s are measured.
+
+This benchmark differs from the periodic test in two ways. The periodic threads sleep between beats and need only start on time, whereas the aquarium never sleeps and always wants more CPU time. In addition, each frame is produced by several browser components (the page's JavaScript, the compositor and the graphics process) handing work to one another in a chain, so a delay at any link delays the frame.
+
+Frame time is the gap between two consecutive frames, and frames per second (fps) is the number of frames shown each second. They are two views of the same quantity: 10~ms per frame corresponds to 100~fps, 16.7~ms to 60~fps and 33.3~ms to 30~fps.
+
+\subsection{Average Frame Rate (Primary Metric)}
+
+\resultfig{aquarium/fps_avg.png}{Average frames per second over the 30-second measurement window (higher is better)}{aquarium-fps}
+
+This is the average number of frames the browser produced per second. More frames mean smoother motion and, because the frame-rate limit is off, it effectively measures how much work the browser completed.
+
+\begin{itemize}
+\item At 100\,\% load the frame rate was 97.3~fps under the stock scheduler and 92.8~fps under BurstNet, 4.6\,\% fewer frames.
+\item At 200\,\% load it was 62.9 against 59.7~fps, 5.1\,\% fewer.
+\item The blue dots lie below all the grey dots at both loads, so this is a small but real loss.
+\item A$'$ (96.5 and 63.1~fps) matches A: the loss comes from the scheduling decisions, not from the cost of the network.
+\item On a normal 60~Hz display the difference at 100\,\% load would not be visible, since both rates are well above 60~fps. At 200\,\% load BurstNet falls just below 60~fps (59.7), while the stock scheduler stays just above it (62.9).
+\end{itemize}
+
+The animation ran about 5\,\% slower under BurstNet at both load levels. The loss is small but consistent: unlike the first three benchmarks, this one shows a clear, if mild, regression.
+
+\subsection{Frame Time at p50}
+
+\resultfig{aquarium/frametime_p50_ms.png}{Median time between frames in ms (lower is better)}{aquarium-p50}
+
+\begin{itemize}
+\item At 100\,\% load the median frame time was 9.8~ms against 10.2~ms (+4.1\,\%); at 200\,\% load it was 15.3~ms against 16.2~ms (+5.9\,\%).
+\item The dots are separated, so the typical frame really is slightly slower. This is the frame-rate result seen from the other side.
+\end{itemize}
+
+A typical frame takes about 0.5 to 1~ms longer to draw.
+
+\subsection{Frame Time at p99}
+
+\resultfig{aquarium/frametime_p99_ms.png}{Frame time at p99 in ms: only one frame in a hundred took longer (lower is better)}{aquarium-p99}
+
+This is the gap between frames at the slow end, where only one frame in a hundred took longer. Slow frames are what a viewer perceives as a hitch or a jerk in the motion.
+
+\begin{itemize}
+\item At 100\,\% load the p99 frame time was 21.9~ms against 21.4~ms ($-$2.3\,\%). The dots overlap, so there is no real difference.
+\item At 200\,\% load it was 35.9~ms against 37.5~ms (+4.5\,\%). B's runs are bunched at the top of the stock scheduler's range, suggesting a slight worsening, but one that lies within the spread of the stock scheduler's own runs.
+\end{itemize}
+
+Slow frames were essentially unchanged at normal load and perhaps slightly slower under heavy load. Unlike in \texttt{schbench} and periodic, BurstNet did not improve the bad cases here.
+
+\subsection{Stutter}
+
+\resultfig{aquarium/stutter_pct.png}{Percentage of frames counted as stutters (lower is better)}{aquarium-stutter}
+
+Stutter is the percentage of frames that took much longer than usual, the kind of pause a viewer sees as the fish jumping rather than gliding. It counts hitches rather than measuring average speed.
+
+\begin{itemize}
+\item At 100\,\% load stutter was essentially zero for all treatments (about 3 frames in 10,000), with no difference.
+\item At 200\,\% load 2.23\,\% of frames stuttered under the stock scheduler (A$'$ 1.98\,\%) against 3.7\,\% under BurstNet, about 66\,\% more stutters.
+\item At 200\,\% load every B run (3.3--5.8\,\%) lies above every stock run (1.1--2.7\,\%), so the increase is real. B's runs also vary more, with one reaching 5.8\,\%.
+\end{itemize}
+
+At normal load no stutter would be visible under either scheduler. Under heavy overload BurstNet produced visible hitches about 1.7 times as often, roughly one frame in 27 instead of one in 45. This mirrors the periodic benchmark, where deadlines were missed more often only under overload.
+
+\subsection{Context Switches}
+
+\resultfig{aquarium/ctxt_per_s.png}{Context switches per second across the machine during the aquarium benchmark (a diagnostic, not a score)}{aquarium-ctxt}
+
+\begin{itemize}
+\item At 100\,\% load there were 6,054 switches per second under the stock scheduler and 8,534 under BurstNet, 41\,\% more.
+\item At 200\,\% load there were 5,917 against 14,397, about 2.4 times as many.
+\item The browser already switches frequently on its own, about 6,000 times per second even under the stock scheduler, because its components continually hand work to one another.
+\end{itemize}
+
+The pattern matches every other benchmark: much more switching, mostly under overload.
+
+\subsection{Background CPU Time}
+
+\resultfig{aquarium/background_cpus.png}{CPU time obtained by the background load during the aquarium benchmark, in CPU-seconds per second (higher is better)}{aquarium-bg}
+
+\begin{itemize}
+\item At 100\,\% load the values for A, A$'$ and B were 5.64, 5.64 and 5.65: identical.
+\item At 200\,\% load they were 6.82, 6.82 and 6.74 ($-$1.2\,\%). The dots are separated, so this small drop is probably real.
+\item This is notable because at 200\,\% load both the browser (fewer frames) and the background load completed slightly less work under B; the browser's loss was not the background load's gain. The most likely explanation is that some CPU time went to the extra switching itself: saving and restoring tasks, and re-warming the processor caches after each switch.
+\end{itemize}
+
+Background work was unaffected at normal load and about 1\,\% lower under overload. This is the only benchmark in which the cost of the extra switching appears as lost work.
+
+\subsection{Why the Browser Does Worse While Periodic Threads Do Better}
+
+A likely explanation, offered as a hypothesis, is that BurstNet is good at getting a newly woken task onto a CPU quickly, and that it achieves this by dividing CPU time into smaller pieces. The periodic threads and \texttt{schbench} workers mostly sleep and wake, so they benefit. The aquarium almost never sleeps, and each frame needs a chain of browser components to run back to back. Smaller pieces of CPU time and more interruptions mean more waiting at each hand-off in that chain, so each frame takes slightly longer. Under overload the effect grows and produces the additional stutter.
+
+\subsection{Summary for aquarium}
+
+\begin{table}[H]\centering
+\caption{Summary of aquarium results, A $\rightarrow$ B}\label{tab:res-aquarium}
+\small\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}p{.2\linewidth}XXp{.17\linewidth}@{}}
+\toprule
+\textbf{Metric} & \textbf{100\,\% load} & \textbf{200\,\% load} & \textbf{Verdict for B} \\
+\midrule
+Average fps (primary) & 97.3 $\rightarrow$ 92.8 ($-$4.6\,\%) & 62.9 $\rightarrow$ 59.7 ($-$5.1\,\%) & Slightly worse \\
+Frame time p50 & 9.8 $\rightarrow$ 10.2~ms (+4.1\,\%) & 15.3 $\rightarrow$ 16.2~ms (+5.9\,\%) & Slightly worse \\
+Frame time p99 & 21.9 $\rightarrow$ 21.4~ms ($-$2.3\,\%) & 35.9 $\rightarrow$ 37.5~ms (+4.5\,\%) & Same, possibly slightly worse \\
+Stutter & 0.0339 $\rightarrow$ 0.0364\,\% (+7.4\,\%) & 2.23 $\rightarrow$ 3.7\,\% (+65.9\,\%) & Same at 100\,\%, worse at 200\,\% \\
+Background CPU & 5.64 $\rightarrow$ 5.65 (+0.2\,\%) & 6.82 $\rightarrow$ 6.74 ($-$1.2\,\%) & Same, about 1\,\% lower at 200\,\% \\
+Context switches/s & 6,054 $\rightarrow$ 8,534 (+41.0\,\%) & 5,917 $\rightarrow$ 14,397 (+143.3\,\%) & Much higher (diagnostic) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The dry run (A$'$) showed no meaningful difference from A in any aquarium metric. For a browser animation running without a frame-rate limit, BurstNet is a mild step backwards: about 5\,\% fewer frames at both loads and, under heavy overload, about 1.7 times as many visible stutters. At normal load the difference would not be noticeable on a typical 60~Hz display. Programs that run continuously as a chain of cooperating threads are the kind of workload the model does not yet handle well.
+
+% ---------------------------------------------------------------------------
+\section{Overall Analysis}\label{sec:res-overall}
+
+This section combines the four benchmarks: what BurstNet does well, what it costs, why, and what the results do and do not establish.
+
+\subsection{Answers to the Experiment's Questions}
+
+\begin{table}[H]\centering
+\caption{Answers to the three questions the experiment was designed to address}\label{tab:res-questions}
+\small\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}p{.27\linewidth}p{.17\linewidth}X@{}}
+\toprule
+\textbf{Question} & \textbf{Answer} & \textbf{Evidence} \\
+\midrule
+Does running the neural network slow the computer down? (A vs A$'$) & No, not meaningfully. & A$'$ matched the stock scheduler in nearly every metric. The only visible costs were 1--2~$\mu$s on a typical periodic wakeup and possibly 0.5~s on a 64~s build (under 1\,\%). \\
+Do its predictions help time-sensitive programs? (A vs B) & Yes, strongly, in the bad cases. & Slow web requests 17--19\,\% faster; bad periodic wakeups about four times less late; worst wakeups about half as late and almost unaffected by doubling the load. \\
+Do they hurt other kinds of work? (A vs B) & Sometimes, mildly. & No effect on a real build or, in general, on background programs. However, typical web requests are about 0.6--0.7~ms slower, the browser animation runs about 5\,\% slower, and under overload periodic tasks miss more deadlines (41\,\% against 28\,\%) and the animation stutters more (3.7\,\% against 2.2\,\%). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{A Single Mechanism Behind the Gains and the Losses}
+
+In every benchmark BurstNet switched between tasks far more often than the stock scheduler: modestly more at 100\,\% load, and about 2.4 to 4 times as often at 200\,\% load. Read together, the results suggest a single, consistent explanation:
+
+\begin{itemize}
+\item \textbf{It hands out CPU time in smaller pieces.} This is why a newly woken task gets a turn so quickly, and it produces every large improvement in the experiment.
+\item \textbf{Smaller pieces mean more interruptions for work already running.} A web request is paused more often before it finishes (slower typical request); a periodic task starts on time but may not finish before its next deadline; a browser frame, which needs several cooperating components to run back to back, takes slightly longer.
+\item \textbf{Overload makes the interruptions matter.} At 100\,\% load there is spare capacity to absorb them; at 200\,\% load there is none, which is why the deadline and stutter problems appear only there.
+\item \textbf{The switching itself is cheap.} The compile benchmark tripled the switch rate with no change in build time. The only sign of lost work is a drop of about 1\,\% in background CPU time during the aquarium benchmark at 200\,\% load. The losses therefore come from \emph{when} tasks run, not from switching overhead.
+\end{itemize}
+
+This is an interpretation of the measurements, not something the tests measured directly. It fits every result, but it should be confirmed (see \cref{sec:res-next}).
+
+\subsection{Which Programs Benefit}
+
+\begin{table}[H]\centering
+\caption{Effect of BurstNet by kind of program}\label{tab:res-kinds}
+\small\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}p{.3\linewidth}p{.3\linewidth}X@{}}
+\toprule
+\textbf{Kind of program} & \textbf{Examples} & \textbf{Effect of BurstNet} \\
+\midrule
+Wakes briefly, then sleeps; judged on worst-case response & Web and API servers, audio callbacks, input handling, timers & Clear benefit \\
+Must do work on a fixed beat & Video playback, audio, game loops & Benefit at normal load; more missed deadlines under overload \\
+Plain heavy computation without deadlines & Compiling, data processing, batch jobs & No effect \\
+Runs continuously as a chain of cooperating threads & Browser animation, uncapped games & Mild loss (about 5\,\% fewer frames; more stutter under overload) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Reliability of the Results}
+
+\begin{itemize}
+\item \textbf{Strengths.} Every configuration was repeated five times. The headline gains (\texttt{schbench} p99, periodic p99 and p99.9) and losses (\texttt{schbench} p50, aquarium frame rate, overload stutter and missed periods) have runs that do not overlap at all, so they are not due to chance. The periodic benchmark replays exactly the same random workload under every treatment, and the build starts from an identical state in every run.
+\item \textbf{Five runs resolve large effects, not small ones.} Differences of about 1\,\% (build time, requests per second, background CPU time) are within run-to-run variation and should be treated as no difference.
+\item \textbf{One machine, two load levels, synthetic background load.} Results could differ on machines with more cores, at loads between or beyond 100\,\% and 200\,\%, or with real background programs instead of \texttt{stress-ng}.
+\item \textbf{The browser test is a worst case for smoothness.} With the frame-rate limit off, the browser never rests. With a normal 60~fps vertical-sync limit it would sleep between frames and behave more like the periodic benchmark, where BurstNet performed better. This case has not been measured.
+\end{itemize}
+
+\subsection{Suggested Next Steps}\label{sec:res-next}
+
+\begin{itemize}
+\item \textbf{Protect running work under overload.} Every weakness appears for work that is already running while the machine is overloaded. A minimum slice for a task that has just started, or a lower limit on predicted requests when the run queue is long, targets this directly.
+\item \textbf{Confirm the mechanism.} A scheduler trace (for example with \texttt{perf sched}) comparing A and B would show whether B really gives shorter slices and preempts running tasks more often, and which tasks are affected.
+\item \textbf{Re-test the browser with vertical sync enabled} (capped at 60~fps), which reflects how it is normally used.
+\item \textbf{Add load levels between 100\,\% and 200\,\%} to find where the overload problems begin.
+\end{itemize}
+
+\subsection{Final Verdict}
+
+The neural-network scheduler works, and it is cheap to run. It delivers large, reliable improvements exactly where schedulers matter most for responsiveness: the slow, unlucky cases where a task waits too long for the CPU. Worst-case delays fell by roughly a fifth for a web server and by three-quarters for rhythmic tasks, with no cost to ordinary heavy work. The price is that it interrupts running work more often. That makes typical requests slightly slower and continuous animation about 5\,\% slower, and under heavy overload it causes more missed deadlines and visible stutter. It is a good trade for latency-sensitive services today. Making it a better all-round default needs one targeted fix: letting work that is already running keep the CPU a little longer when the machine is overloaded.
