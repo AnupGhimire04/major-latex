@@ -1,0 +1,63 @@
+<mxfile host="app.diagrams.net">
+  <diagram id="fc05" name="export">
+    <mxGraphModel dx="910" dy="1440" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="800" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" style="text;html=1;align=left;verticalAlign=middle;fontFamily=Times New Roman;fontSize=17;" value="&lt;b&gt;Export to integer C for the kernel&lt;/b&gt; (ml/neural_net/export_kernel_model.py)" vertex="1">
+          <mxGeometry height="30" width="700" x="20" y="-25" as="geometry" />
+        </mxCell>
+        <mxCell id="start" parent="1" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Start" vertex="1">
+          <mxGeometry height="40" width="220" x="190" y="20" as="geometry" />
+        </mxCell>
+        <mxCell id="load" parent="1" style="shape=parallelogram;perimeter=parallelogramPerimeter;fixedSize=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Read the float weights + input mean/std" vertex="1">
+          <mxGeometry height="40" width="440" x="80" y="90" as="geometry" />
+        </mxCell>
+        <mxCell id="fold" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Fold standardisation into layer 1" vertex="1">
+          <mxGeometry height="50" width="420" x="90" y="160" as="geometry" />
+        </mxCell>
+        <mxCell id="quant" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Quantise: weights, biases &amp;amp; inputs" vertex="1">
+          <mxGeometry height="50" width="420" x="90" y="240" as="geometry" />
+        </mxCell>
+        <mxCell id="hdr" parent="1" style="shape=parallelogram;perimeter=parallelogramPerimeter;fixedSize=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Write burstnet_model.h" vertex="1">
+          <mxGeometry height="40" width="300" x="150" y="321" as="geometry" />
+        </mxCell>
+        <mxCell id="chk" parent="1" style="rhombus;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="check given?" vertex="1">
+          <mxGeometry height="80" width="240" x="180" y="391" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Compare integer vs float prediction on a 5 % sample" vertex="1">
+          <mxGeometry height="50" width="320" x="487" y="406" as="geometry" />
+        </mxCell>
+        <mxCell id="build" parent="1" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="make: compile burstnet.ko&lt;br&gt;with the header" vertex="1">
+          <mxGeometry height="56" width="280" x="160" y="521" as="geometry" />
+        </mxCell>
+        <mxCell id="e0" edge="1" parent="1" source="start" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="load" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e1" edge="1" parent="1" source="load" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="fold" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" edge="1" parent="1" source="fold" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="quant" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e4" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="hdr" value="">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="299.9999999999998" y="291" as="sourcePoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e5" edge="1" parent="1" source="hdr" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="chk" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="c1" edge="1" parent="1" source="chk" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="cmp" value="yes">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="c2" edge="1" parent="1" source="chk" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="build" value="no">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="c3" edge="1" parent="1" source="cmp" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;exitX=0.5;exitY=1;entryX=1;entryY=0.5;" target="build" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

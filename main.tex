@@ -1,5 +1,9 @@
 \PassOptionsToPackage{table}{xcolor}
-\documentclass[12pt]{thapathaliece}
+\documentclass[12pt,numbers=noenddot]{thapathaliece}
+% Add a trailing dot only to chapter headings.
+\renewcommand*{\chapterformat}{%
+  \thechapter.\enskip
+}
 \errorcontextlines=999
 \DeclareUnicodeCharacter{3164}{}
 \input{vars.tex}

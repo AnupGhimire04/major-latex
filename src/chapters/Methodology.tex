@@ -6,260 +6,127 @@ The system is a trace-driven pipeline that ends inside the kernel. The methodolo
 
 \section{System Block Diagram}
 
-Figure 4-1 shows the system block diagram of the proposed adaptive scheduler. The diagram represents the major functional blocks of the system and shows how workload traces become training rows, how the trained network reaches the kernel, and how its predictions become requests.
+Figure~\ref{fig:4-1} traces a scheduling request from its origin in recorded workload behaviour to its use in a benchmark run. The first two blocks produce a trained model offline. The third uses that model at each eligible wakeup, while the fourth controls the experiment and measures how the resulting requests affect applications.
 
-\reportfigure{4-1}{System block diagram of the proposed scheduler}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth,height=.86\textheight,keepaspectratio]{src/images/sysbl.png}
+\caption{System block diagram of the proposed scheduler}
+\label{fig:4-1}
+\end{figure}
 
-\subsection{Workload Execution Block}
+\subsection{Data Collection}
 
-The first block runs known workloads against known background load. Each capture combines one foreground family, about two CPUs of demand, with stress-ng workers that never sleep. The six families are periodic threads with mpv playback, schbench request-response, a make -j2 binutils build, perf messaging and pipe, fio random reads, and a WebGL aquarium.
+The collection block records task behaviour under the stock EEVDF scheduler, whose default request on the test machine was 2.8~ms. Six foreground workload families cover compilation, interactive graphics, disk reads, message passing, periodic computation and request--response processing. On the eight-CPU machine, the capture runner varied the number of CPU-bound background workers to produce nominal loads of 50, 100, 150 and 200\,\%. A separate capture combined workload families for later testing.
 
-\subsection{Trace Collection Block}
+During each 90-second capture, the \texttt{procwatch} eBPF tracer recorded context switches, wakeup events and task exits. A user-space reader drained the kernel ring buffer and wrote timestamped event tables. A lost switch can leave the duration of a run unknown, so the runner rejected captures with any dropped events. The 97 accepted captures supplied the raw event histories for learning.
 
-The trace collection block records every scheduling event on the machine with procwatch, an eBPF program attached to five scheduler tracepoints through tp\_btf, which gives typed access to task\_struct fields such as thread group, policy and total runtime. sched\_switch records which task leaves and which enters each CPU and the state of the leaving task; sched\_waking and sched\_wakeup record each wakeup, its waker, its CPU and that CPU’s run-queue length; sched\_wakeup\_new marks newly forked tasks; and sched\_process\_exit records exits. Events pass through a ring buffer to a user-space reader that writes compressed CSV tables, timestamped in nanoseconds. Dropped events are counted, and a capture with any drop is rejected; from block 1’s re-capture on, the reader ran at nice $-$10 to avoid drops. procwatch starts before the background and the foreground, so every relevant task is seen from its first wakeup. In total 97 captures of 90 s were accepted, giving 5.9 GB of traces.
+\subsection{Learning}
 
-\subsection{Dataset Construction Block}
+For each fair-class user thread, the learning block reconstructed CPU bursts from context switches. A burst begins at wakeup and ends when the thread next blocks. Its duration is the sum of the intervals spent executing, including intervals on either side of a preemption. At each eligible wakeup, the dataset builder paired 21 inputs available at that instant with the duration subsequently observed. The inputs describe recent bursts and sleeps, preemption history, wakeup context, scheduling policy and run-queue length. The target was the base-two logarithm of the burst duration in nanoseconds after clipping it to the request range of 0.25--12~ms.
 
-The traces are turned into one training row per wakeup by features.py, which computes each input exactly as the kernel module computes it at that moment. Rows are kept only for tasks the module would handle, that is user threads with a fair policy. The pipeline is:
+The resulting dataset contained 88.1 million labelled wakeups. Entire captures were assigned to training, validation or testing so that neighbouring wakeups from one recording stayed together. The 150\,\% load and mixed workload were reserved for additional tests. Training samples were balanced across workload and load level. Four feedforward networks were trained to minimise mean absolute error in log duration. The deployed BurstNet model achieved the lowest validation error. It has 21 inputs, two hidden layers of 32 neurons each and one output, requiring 1,728 multiply--accumulate operations per prediction. Its input standardisation was folded into the first layer, and its fixed-point parameters were exported as a C header for the kernel module.
 
-\begin{enumerate}
+\subsection{Online Inference}
 
-\item Run timeline: for each CPU, the sequence of who ran when gives the length of every run.
+The kernel module maintains a history for each eligible thread. At a context switch it adds the completed execution interval to the current burst. When the thread blocks, the module closes the burst and updates the history. At the next wakeup, it constructs the same 21 inputs used during training and evaluates the exported network using integer arithmetic. Offline and in-kernel feature calculations were checked for agreement before benchmarking.
 
-\item Burst grouping: for each task, runs are grouped into bursts. A burst is the CPU time from a wakeup until the task blocks again; a preemption does not end it, and the wait before first running is not counted.
+The module converts the predicted log duration to nanoseconds, limits it to 0.25--12~ms and writes it to the task's EEVDF request field, \texttt{se.slice}. If the task is still queued, the module defers the write until its next switch-in. EEVDF uses the request to calculate the virtual deadline and selects the eligible task with the earliest deadline. For a given virtual runtime and weight, a shorter request advances that deadline. The module therefore influences dispatch order through the request while the scheduler retains responsibility for task selection and CPU-time accounting.
 
-\item Anchoring: each burst is tied to the event at which the module predicts, sched\_waking, or sched\_wakeup\_new for a new task.
+\subsection{Evaluation}
 
-\item History: each task’s earlier bursts update its moving averages and other history inputs.
+The experiment compared four treatments under the same workload conditions. The stock scheduler provided the baseline. A dry run computed predictions while retaining the default request, isolating the cost of inference. The third treatment applied each predicted request. The fourth assigned a constant 0.25~ms request to eligible tasks, providing a control for the effect of short requests alone.
 
-\item Row output: one row per burst holds the 21 inputs and the target.
+Each treatment was evaluated at 100 and 200\,\% load on four benchmarks. The measurements were request latency for \texttt{schbench}, frame time and frame rate for the WebGL aquarium, wakeup lateness and missed periods for periodic threads, and elapsed time for the binutils build. Five repetitions of each combination yielded 160 runs, with run order randomised within each block. For each benchmark and load, the analysis compared treatment medians using ratios and 95\,\% bootstrap confidence intervals. The predefined decision rule considered both the primary metric and a 5\,\% degradation threshold for guard metrics, so a gain in one measure could be assessed alongside its cost elsewhere.
 
-\end{enumerate}
+\section{Flowcharts}
 
-\textbf{Edge cases.} A burst already running when the trace starts is dropped, as the module does for tasks running when it loads. A burst still running at the end is kept only if at least 12 ms was observed. At most 4M context switches per capture are processed.
+The following flowcharts show how a workload run becomes a training example, how BurstNet produces a scheduling request and how the benchmark experiment measures its effect. The first two charts describe the same capture from the perspectives of the experiment runner and the scheduler tracer.
 
-\textbf{Target.} The target is the burst in nanoseconds, clamped to the module’s request range and stored in log2:
+% Draw.io exports use three pixels per diagram unit. Crop the embedded
+% file headings and use the report's numbered headings and captions.
+\newcommand{\methodflowchart}[4]{%
+  \begin{figure}[H]
+  \centering
+  \begin{adjustbox}{max totalsize={\linewidth}{.75\textheight}}
+  \begin{tikzpicture}[x=1bp,y=-1bp,every node/.style={inner sep=0pt}]
+    \node[anchor=north west] at (0,0) {%
+      \includegraphics[trim=0 0 0 90bp,clip,scale=.333333]{src/images/flowcharts/#1.drawio.png}};
+    #2
+  \end{tikzpicture}
+  \end{adjustbox}
+  \caption{#3}
+  \label{fig:flow-#4}
+  \end{figure}%
+}
 
-\begin{equation}
-y=\log_2\!\left(\operatorname{clamp}(\Delta t_{\mathrm{ns}},0.25\,\mathrm{ms},12\,\mathrm{ms})\right)
-\end{equation}
+\clearpage
+\subsection{Workload Capture}
 
-Outside this range every value gives the same request, and an error of 1.0 means a factor of 2.
+Figure~\ref{fig:flow-capture} shows how the runner processes each workload and load combination. It repeats a capture if the tracer loses events, the CPU throttles, the machine configuration changes or the workload ends early.
 
-\textbf{Splitting and sampling.} The 88.1 million rows are split by capture, never within one: blocks 1–3 for training, block 4 for validation and block 5 for testing, plus a test set at the unseen 150 \% load and one mixed capture. Each family and load cell gives up to 60,000 training rows, at most 10 \% of a capture’s quota from one process, so high-rate families and single processes do not dominate.
+\methodflowchart{01_collect}{
+  % Replace the stop box containing a stray Draw.io placeholder.
+  \fill[white] (114,844) rectangle (447,887);
+  \fill[white] (189,877) rectangle (251,897);
+  \draw[line width=1bp] (189,890.5) -- (251,890.5);
+  \node[font=\fontsize{16bp}{18bp}\selectfont] at (280.5,866) {Stop the workloads and the tracer};
+}{Capture and validation of workload traces}{capture}
 
-\subsection{Burst Prediction Model Block}
+\clearpage
+\subsection{Scheduler Event Tracing}
 
-The burst prediction component, BurstNet, is a fully connected feedforward neural network that takes 21 per-wakeup inputs and outputs the predicted next CPU burst in log2 nanoseconds. It is trained offline in PyTorch on the sampled dataset and exported as a fixed-point C header for the kernel module.
+Figure~\ref{fig:flow-tracer} shows how \texttt{procwatch} transfers scheduler events from the kernel to user space. The eBPF programs place records in a ring buffer. The reader drains the buffer into event tables and records the number of dropped events for the capture check.
 
-\subsubsection*{Input Features}
+\methodflowchart{02-procwatch(1)}{}{Kernel and user-space operations of the eBPF tracer}{tracer}
 
-Every input is computed at the wakeup from the task’s own past and the kernel’s state at that moment; nothing about the coming burst is known. Times are stored as
+\clearpage
+\subsection{Burst Reconstruction and Feature Extraction}
 
-\begin{equation}
-x=\log_2(1+t_{\mathrm{ns}})
-\end{equation}
+Figure~\ref{fig:flow-features} shows how the dataset builder pairs the information available at wakeup with the CPU time consumed before the thread blocks. A burst truncated at the end of a capture is usable once it reaches 12~ms, since further execution cannot change the clipped target.
 
-so that each step of 1.0 is a factor of two. The 21 inputs fall into four groups:
+\methodflowchart{03-features}{}{Construction of labelled wakeup records from scheduler traces}{features}
 
-\begin{itemize}
+\clearpage
+\subsection{Training and Model Selection}
 
-\item Kernel state: run-queue length of the task’s last CPU, sleep length, and whether a previous switch-out is known.
+Figure~\ref{fig:flow-training} shows how validation error guides early stopping for each candidate. The deployed network has two hidden layers of 32 neurons each and achieved the lowest validation error among the four candidates.
 
-\item Wakeup context: whether the task is newly forked, whether a task or an interrupt woke it, whether the waker is in the same process, and whether the CPU was idle.
+\methodflowchart{04-train}{
+  % Identify the deployed model in the training diagram.
+  \fill[white] (65,1058) rectangle (497,1099);
+  \node[font=\fontsize{16bp}{18bp}\selectfont] at (281,1069) {Compare validation errors};
+  \node[font=\fontsize{16bp}{18bp}\selectfont] at (281,1088) {Deploy the 21-32-32-1 network};
+}{Training and validation of BurstNet candidates}{training}
 
-\item Policy: log2 of the load weight set by the nice level, and flags for SCHED\_BATCH and SCHED\_IDLE.
+\clearpage
+\subsection{Fixed-Point Model Export}
 
-\item History: whether an earlier burst was seen and how many, the last three bursts, fast ($\alpha$ = 1/2) and slow ($\alpha$ = 1/8) moving averages of bursts, the average absolute deviation, the share of bursts preempted, the average sleep, and whether the previous burst ended waiting on I/O.
+Figure~\ref{fig:flow-export} shows how the exporter incorporates input standardisation into the first layer and converts the model parameters to fixed point. Comparing predictions on a sample of wakeups quantifies the error introduced by this conversion before the kernel module is built.
 
-\end{itemize}
+\methodflowchart{05-export}{}{Conversion of BurstNet to a fixed-point kernel model}{export}
 
-The moving averages are updated after every burst as
-
-\begin{equation}
-e\leftarrow e+\alpha(x-e)
-\end{equation}
-
-For example, a periodic thread woken by a sibling thread after sleeping 5.29 ms, whose last three bursts were about 5.1–5.3 ms and two in three of whose bursts were preempted, is described by exactly these values. Three inputs planned at first (is\_requeue, log2\_elapsed and log2\_n\_requeue) were always zero at a wakeup, because the module predicts only at wakeups, and were dropped. Each input is standardised with the training mean $\mu$ and standard deviation $\sigma$ , a step built into the model:
-
-\begin{equation}
-x_{\mathrm{std}}=\frac{x-\mu}{\sigma}
-\end{equation}
-
-\subsubsection*{Network Architecture}
-
-BurstNet is a multilayer perceptron with two hidden layers of 32 ReLU units:
-
-\begin{table}[H]\centering
-\caption{BurstNet architecture. Total trainable parameters: 1,793.}
-\small\renewcommand{\arraystretch}{1.25}
-\begin{tabular}{@{}lccc@{}}
-\toprule
-\textbf{Layer} & \textbf{Type} & \textbf{Input Dim} & \textbf{Output Dim} \\
-\midrule
-1 & Linear + ReLU & 21 & 32 \\
-2 & Linear + ReLU & 32 & 32 \\
-3 & Linear & 32 & 1 \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-The output layer has no activation; its value is clamped to [0.25, 12] ms when converted to a request. Four candidate sizes were trained and scored on validation, and the 21-32-32-1 network gave the lowest validation error.
-
-\subsubsection*{Training Configuration}
-
-\begin{itemize}
-
-\item Loss function: L1 (mean absolute error) on log2 burst, so the network predicts the median and an error of 1.0 means a factor of 2.
-
-\item Optimizer: AdamW, learning rate 0.001, weight decay 0.0001.
-
-\item Batch size: 1,024 rows.
-
-\item Epochs and early stopping: up to 100 epochs, stopping after 8 epochs without validation improvement; the best epoch is kept.
-
-\item Data: 922,226 training wakeups from 54 captures and 193,892 validation wakeups from 18 captures; validation is used only for early stopping and size selection.
-
-\item Reproducibility: seed 0; about 9 minutes on the laptop CPU for all four candidate sizes.
-
-\end{itemize}
-
-\subsubsection*{Deployment}
-
-The kernel has no floating point on this path, so export\_kernel\_model.py writes the trained weights as a C header in fixed point: inputs and activations in Q8, weights in Q14 as int32, biases in Q22 as int64, and int64 sums shifted back to Q8 after each layer. log2 and $2^x$ use 256-entry lookup tables.
-
-\subsubsection*{Prediction Overhead}
-
-A predictor that runs at every wakeup must cost far less than the bursts it predicts. This section estimates the per-prediction cost of BurstNet from its structure and then compares it with the measured cost inside the kernel.
-
-\textbf{Model Complexity:} The network has three fully connected layers. The dominant cost of a prediction is the multiply-accumulate (MAC) operations in each linear layer:
-
-\begin{equation}
-\mathrm{MACs}=\sum_\ell d_{\mathrm{in}}^{(\ell)}\cdot d_{\mathrm{out}}^{(\ell)}
-\end{equation}
-
-\begin{table}[H]\centering
-\caption{Per-prediction multiply-accumulates for BurstNet}
-\small\renewcommand{\arraystretch}{1.25}
-\begin{tabular}{@{}lccc@{}}
-\toprule
-\textbf{Layer} & \textbf{Input Dim} & \textbf{Output Dim} & \textbf{MACs} \\
-\midrule
-Linear 1 + ReLU & 21 & 32 & 21$\times$32 = 672 \\
-Linear 2 + ReLU & 32 & 32 & 32 $\times$ 32 = 1,024 \\
-Linear 3 & 32 & 1 & 32$\times$1 = 32 \\
-\multicolumn{3}{@{}l}{\textbf{Total}} & 1,728 MACs \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-In the module each MAC is one 64-bit integer multiply and add, followed by one shift and one ReLU per hidden unit, so one prediction needs only a few thousand simple integer instructions and no floating-point state has to be saved.
-
-\textbf{Memory Footprint:} The number of trainable parameters is
-
-\begin{equation}
-\begin{aligned}N_{\mathrm{params}}&=(21\times32+32)+(32\times32+32)+(32\times1+1)\\&=704+1{,}056+33=1{,}793\end{aligned}
-\end{equation}
-
-In the exported header the 1,728 weights are stored as int32 and the 65 biases as int64, so the model occupies
-
-\begin{equation*}
-M=1{,}728\times4+65\times8=7{,}432\ \mathrm{bytes}\approx7.3\ \mathrm{KB}
-\end{equation*}
-
-This fits within the 32 KB L1 data cache of each core, so repeated predictions do not miss in the cache on the weight matrices after the first one.
-
-\textbf{Measured Cost:} Table 4-3 compares the measured cost of one prediction with the scheduling timescales that the prediction affects.
-
-\begin{table}[H]\centering
-\caption{Prediction cost relative to EEVDF scheduling timescales}
-\small\renewcommand{\arraystretch}{1.25}
-\begin{tabularx}{\linewidth}{@{}Xl@{}}
-\toprule
-\textbf{Quantity} & \textbf{Value} \\
-\midrule
-Default EEVDF request (base slice) & 2.8 ms \\
-Shortest request the module sets & 0.25 ms \\
-Prediction cost during parity check & 545 ns \\
-Prediction cost during live desktop use & 617 ns \\
-Prediction cost under experiment load & 680–870 ns \\
-\bottomrule
-\end{tabularx}
-\end{table}
-
-These measured figures include computing the 21 inputs from the per-task history, not only the network itself, and they were taken from the module’s own statistics file, which records the time spent in each prediction.
-
-\textbf{Overhead Relative to Scheduling Timescales:} Even the slowest measured prediction, 870 ns, is about 0.35 \% of the shortest request the module sets and about 0.03 \% of the default request. During 276 s of live desktop use the module made 1.44 million predictions, which together used 0.3 \% of one CPU. Because the network runs inside the kernel on the wakeup path itself, there is no system call, no user-space daemon and no delay between prediction and actuation; each wakeup gets a fresh request. The fixed-point export is what makes this possible: it removes the floating-point and framework costs that dominated the earlier user-space prototype, where a single prediction took tens of microseconds, so the cost is now small enough to run at every wakeup.
-
-\subsection{Scheduling Policy Block}
-
-The scheduling policy block turns BurstNet’s prediction into a scheduling decision. Unlike a user-space advisor, it acts inside the kernel: at each wakeup the module writes the clamped prediction into the task’s EEVDF request, and the stock scheduler then uses that request in its own decisions. The module never chooses which task runs next and never moves tasks between CPUs; it changes only the request. To explain the effect of that request, the EEVDF framework is described first.
-
-\subsubsection*{Background: CFS and EEVDF}
-
-The Linux kernel historically used the Completely Fair Scheduler (CFS) for normal tasks. CFS tracks a per-task virtual runtime $v_i$ and schedules the task with the smallest $v_i$, approximating proportional CPU sharing. Virtual runtime grows faster for low-weight tasks and slower for high-weight tasks \cite{ref13}:
-
-\begin{equation}
-\Delta v_i=\frac{w_{\mathrm{ref}}}{w_i}\cdot\Delta t
-\end{equation}
-
-where $w_{\mathrm{ref}}=1024$ is the weight of nice 0, $w_i$ is the weight of task $i$ from the sched\_prio\_to\_weight table, and $\Delta$t is the time run. Under CFS the slice of a task is a share of a scheduling period P \cite{ref13}:
-
-\begin{equation}
-\Delta t=P\cdot\frac{w_i}{\sum_j w_j}
-\end{equation}
-
-Since Linux 6.6, CFS has been replaced by EEVDF, which adds an explicit virtual deadline per task. A task is eligible when its virtual runtime is no greater than the weighted average virtual runtime of the run queue, and among eligible tasks the one with the earliest virtual deadline runs. The deadline is computed from the task’s request $r_i$ \cite{ref13}:
-
-\begin{equation}
-\label{eq:deadline}d_i=v_i+\frac{w_{\mathrm{ref}}}{w_i}\cdot r_i
-\end{equation}
-
-In the stock kernel $r_i$ is the base slice, 2.8 ms on this machine (0.7 ms $\times$ (1 + log2 8 CPUs)). EEVDF therefore lets per-task requests influence decisions directly, and this project uses that interface through the field se.slice.
-
-\subsubsection*{Neural Network-Predicted Request}
-
-BurstNet outputs $\hat y_i$, the predicted log2 burst of task $i$. The module converts it to nanoseconds with its $2^x$ lookup table and clamps it to the module’s range:
-
-\begin{equation}
-r_i=\operatorname{clamp}\!\left(2^{\hat y_i},r_{\min},r_{\max}\right)
-\end{equation}
-
-with $r_{\min}=0.25$ ms and $r_{\max}=12$ ms by default, set by the parameters min\_us and max\_us. This value is the network’s estimate of how long task i will run after this wakeup before it blocks again, based on its own recent bursts, sleeps and preemptions and on the state of its CPU. It replaces the default request until the next wakeup. For the periodic thread of Chapter 5, for instance, the network predicts a request of 3.31 ms against an actual burst of 5.25 ms: within a factor of 2, but short.
-
-\subsubsection*{Effect of the Request on the Deadline}
-
-The request bounds how long a task may run before EEVDF may preempt it, but the kernel still charges virtual runtime by the time actually used:
-
-\begin{equation}
-v_i\leftarrow v_i+\frac{w_{\mathrm{ref}}}{w_i}\cdot\Delta t_{\mathrm{actual},i}
-\end{equation}
-
-so fairness is preserved however accurate the prediction is. The request, however, also sets the deadline in Equation~\ref{eq:deadline}. A short request gives an early deadline: the task is picked soon after waking but may be preempted sooner. A long request gives a late deadline: the task runs longer once picked but waits longer after it wakes. An accurate prediction of a long burst therefore makes that task wait longer, while a short prediction for a task that runs long causes extra preemptions inside its burst. This coupling of length and urgency is the main factor behind the experiment results in Chapter 6. Since 94.7 \% of BurstNet’s requests in live use were under 0.5 ms, most tasks receive a request far shorter than the default.
-
-\subsubsection*{Actuation and Safety}
-
-The module acts at every wakeup, with no hysteresis and no system call. It hooks sched\_waking for every wakeup, sched\_wakeup\_new for new tasks and sched\_switch to track bursts and history, which it keeps per task in a fixed pool. Only user threads with policy NORMAL, BATCH or IDLE are handled; kernel threads and real-time or deadline tasks are never touched. If EEVDF’s delayed dequeue still holds the task queued, the value is kept and written when the task is next switched in. On unload every touched task is set back to the default request. A dry\_run parameter makes the module predict without setting anything, which isolates its own cost.
-
-\subsection{In-Kernel Inference Module Block}
-
-The inference block is the loadable kernel module burstnet\_kmod. It compiles the exported fixed-point header into the module, computes the 21 inputs from its per-task history and live kernel state, runs the network in integer arithmetic and returns the request. A statistics file reports predictions, time spent in the network and a histogram of requests set.
-
-\subsection{Benchmarking and Evaluation Block}
-
-The final block evaluates the module in experiment 01: four benchmarks (schbench, the WebGL aquarium, the periodic program and a binutils build) at 100 \% and 200 \% load, under four treatments: the default scheduler, a dry run, BurstNet requests and a constant 0.25 ms request. Each of the 32 combinations ran in five blocks, 160 runs in total. The plan, metrics and verdict rule were written down and committed before the first run, so that the results could not shape the rules used to judge them.
-
-\section{Flowchart}
-
-Figure 4-2 shows the complete flowchart of the methodology, from controlled capture to final evaluation and documentation.
-
-\reportfigure{4-2}{Methodology flowchart for data collection, model training, kernel integration and evaluation}
-
-The process begins by applying the machine profile and checking the busy and temperature gates. procwatch is started, followed by the stress-ng background and the foreground workload, and 90 s of scheduler events are recorded. A capture with dropped events, a failed machine check or CPU throttling is rejected and repeated under a new id. Accepted traces are converted into one row per wakeup, split by capture into training, validation and test sets, and sampled per family and load level.
-
-Candidate networks are then trained with L1 loss and scored on the validation set. The chosen network is compared with simple baselines on the test sets. Once accepted, it is exported in fixed point and checked against the Python model, first in user space and then live in the kernel alongside procwatch. If a parity check fails, the cause is fixed and the check repeated.
-
-Finally, the module is loaded under each treatment of experiment 01 and the benchmark results are collected. The rules fixed before the runs decide whether the predicted requests help, hurt or make no difference compared with the default scheduler and with a constant short request. The results and limitations are then recorded, analyzed and documented.
+\clearpage
+\subsection{In-Kernel Inference}
+
+Figure~\ref{fig:flow-inference} shows how the wakeup and context-switch handlers share task history. At wakeup, the module predicts the request. If the task is still queued, the context-switch handler applies the pending request when the task next runs.
+
+\methodflowchart{06-burstnet-kmod}{}{BurstNet request handling at wakeups and context switches}{inference}
+
+\clearpage
+\subsection{Benchmark Execution}
+
+Figure~\ref{fig:flow-benchmark} shows one block of 32 runs. Each benchmark and load combination is tested under the stock scheduler (A), dry run (A$'$), predicted request (B) and constant request (C). A failed check triggers a repeat of the affected run.
+
+\methodflowchart{07-exp01}{
+  % Include the constant-request control in the plan and module setup.
+  \fill[white] (74,90) rectangle (486,145);
+  \node[font=\fontsize{16bp}{18bp}\selectfont] at (280,108) {Plan four benchmarks at two load levels};
+  \node[font=\fontsize{16bp}{18bp}\selectfont] at (280,128) {Shuffle cells and treatments (A, A$'$, B, C)};
+  \fill[white] (484,604) rectangle (736,659);
+  \node[font=\fontsize{15bp}{17bp}\selectfont] at (610,622) {Load module for A$'$ (dry run),};
+  \node[font=\fontsize{15bp}{17bp}\selectfont] at (610,641) {B (prediction) or C (0.25 ms)};
+}{Treatment assignment and validation of benchmark runs}{benchmark}
 
 \section{Software Requirements}
 

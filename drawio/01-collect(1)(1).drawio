@@ -1,0 +1,137 @@
+<mxfile host="app.diagrams.net">
+  <diagram id="fc01collect" name="Data collection">
+    <mxGraphModel dx="2116" dy="2988" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1500" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" style="text;html=1;align=left;verticalAlign=middle;fontFamily=Times New Roman;fontSize=18;fillColor=none;" value="&lt;b&gt;Data collection: one block of captures&lt;/b&gt; (procwatch/collect.py)" vertex="1">
+          <mxGeometry height="30" width="500" x="20" y="-30" as="geometry" />
+        </mxCell>
+        <mxCell id="start" parent="1" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Start" vertex="1">
+          <mxGeometry height="40" width="200" x="200" y="20" as="geometry" />
+        </mxCell>
+        <mxCell id="plan" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Plan the block: 6 families × 3 loads (50/100/200 %)&lt;br&gt;block 5 adds every family at 150 % + mixed&lt;br&gt;order shuffled with a fixed seed" vertex="1">
+          <mxGeometry height="60" width="360" x="120" y="90" as="geometry" />
+        </mxCell>
+        <mxCell id="next" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Next cell (family, load)" vertex="1">
+          <mxGeometry height="40" width="240" x="180" y="180" as="geometry" />
+        </mxCell>
+        <mxCell id="done" parent="1" style="rhombus;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Cell already has an&lt;br&gt;accepted capture?" vertex="1">
+          <mxGeometry height="90" width="260" x="170" y="250" as="geometry" />
+        </mxCell>
+        <mxCell id="prep" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Restore compile tree (compile, mixed)&lt;br&gt;drop the page cache" vertex="1">
+          <mxGeometry height="50" width="340" x="130" y="370" as="geometry" />
+        </mxCell>
+        <mxCell id="gate" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="machine.py begin:&lt;br&gt;profile check, temperature gate (40 °C)&lt;br&gt;→ system.json" vertex="1">
+          <mxGeometry height="60" width="340" x="130" y="450" as="geometry" />
+        </mxCell>
+        <mxCell id="pw" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Start procwatch (eBPF tracer)" vertex="1">
+          <mxGeometry height="40" width="300" x="150" y="540" as="geometry" />
+        </mxCell>
+        <mxCell id="bg" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Start background: stress-ng --cpu K&lt;br&gt;(K = 2 / 6 / 10 / 14)" vertex="1">
+          <mxGeometry height="50" width="300" x="150" y="610" as="geometry" />
+        </mxCell>
+        <mxCell id="fg" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Start the foreground workload&lt;br&gt;(as the user who ran sudo)" vertex="1">
+          <mxGeometry height="50" width="300" x="150" y="690" as="geometry" />
+        </mxCell>
+        <mxCell id="wait" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Run 90 s from the foreground&#39;s start" vertex="1">
+          <mxGeometry height="40" width="300" x="150" y="770" as="geometry" />
+        </mxCell>
+        <mxCell id="stop" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Stop foreground, background, procwatch&lt;br&gt;(every process of each session)" vertex="1">
+          <mxGeometry height="50" width="340" x="130" y="840" as="geometry" />
+        </mxCell>
+        <mxCell id="ok" parent="1" style="rhombus;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Events dropped, CPU throttled,&lt;br&gt;machine state changed or&lt;br&gt;foreground exited early?" vertex="1">
+          <mxGeometry height="140" width="340" x="130" y="920" as="geometry" />
+        </mxCell>
+        <mxCell id="6ryyKT63HZfY76JX6d4j-14" edge="1" parent="1" source="acc" style="edgeStyle=none;curved=1;rounded=0;curveGeometry=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;fontSize=12;defaultLabelBackgroundColor=page;labelPadding=0 4;startSize=8;endSize=8;" target="save">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="acc" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Accepted" vertex="1">
+          <mxGeometry height="40" width="140" x="60" y="1080" as="geometry" />
+        </mxCell>
+        <mxCell id="6ryyKT63HZfY76JX6d4j-16" edge="1" parent="1" source="rej" style="edgeStyle=none;curved=1;rounded=0;curveGeometry=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;fontSize=12;defaultLabelBackgroundColor=page;labelPadding=0 4;startSize=8;endSize=8;" target="save">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="rej" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Rejected: kept, the cell is&lt;br&gt;retried later as &amp;lt;id&amp;gt;-r2, ..." vertex="1">
+          <mxGeometry height="50" width="260" x="350" y="1075" as="geometry" />
+        </mxCell>
+        <mxCell id="save" parent="1" style="shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fixedSize=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Compress CSVs (zstd)&lt;br&gt;config.json: settings + PIDs by role" vertex="1">
+          <mxGeometry height="60" width="360" x="120" y="1180" as="geometry" />
+        </mxCell>
+        <mxCell id="more" parent="1" style="rhombus;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="More cells?" vertex="1">
+          <mxGeometry height="80" width="220" x="190" y="1265" as="geometry" />
+        </mxCell>
+        <mxCell id="end" parent="1" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" value="Block done" vertex="1">
+          <mxGeometry height="40" width="200" x="200" y="1370" as="geometry" />
+        </mxCell>
+        <mxCell id="e1" edge="1" parent="1" source="start" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fontFamily=Times New Roman;fontSize=16;fillColor=none;" target="plan">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" edge="1" parent="1" source="plan" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" target="next">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e3" edge="1" parent="1" source="next" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" target="done">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e4" edge="1" parent="1" source="done" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fontFamily=Times New Roman;fontSize=16;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;fillColor=none;" target="next" value="yes: skip">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="90" y="295" />
+              <mxPoint x="90" y="200" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e5" edge="1" parent="1" source="done" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fontFamily=Times New Roman;fontSize=16;fillColor=none;" target="prep" value="no">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e6" edge="1" parent="1" source="prep" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" target="gate">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e7" edge="1" parent="1" source="gate" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" target="pw">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e8" edge="1" parent="1" source="pw" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" target="bg">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e9" edge="1" parent="1" source="bg" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" target="fg">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e10" edge="1" parent="1" source="fg" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" target="wait">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e11" edge="1" parent="1" source="wait" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" target="stop">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e12" edge="1" parent="1" source="stop" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" target="ok">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e17" edge="1" parent="1" source="save" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fillColor=none;fontFamily=Times New Roman;fontSize=16;" target="more">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e18" edge="1" parent="1" source="more" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fontFamily=Times New Roman;fontSize=16;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;fillColor=none;" target="next" value="yes">
+          <mxGeometry relative="1" x="0.0006" as="geometry">
+            <Array as="points">
+              <mxPoint x="700" y="1305" />
+              <mxPoint x="700" y="200" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e19" edge="1" parent="1" source="more" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;fontFamily=Times New Roman;fontSize=16;fillColor=none;" target="end" value="no">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="6ryyKT63HZfY76JX6d4j-10" edge="1" parent="1" source="ok" style="edgeStyle=none;curved=1;rounded=0;curveGeometry=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;fontSize=12;defaultLabelBackgroundColor=page;labelPadding=0 4;startSize=8;endSize=8;" target="acc" value="no">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="95" y="992" as="sourcePoint" />
+            <mxPoint x="95.57999999999993" y="1079" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="6ryyKT63HZfY76JX6d4j-11" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;fontSize=16;" value="Text" vertex="1">
+          <mxGeometry height="30" width="60" x="210" y="870" as="geometry" />
+        </mxCell>
+        <mxCell id="6ryyKT63HZfY76JX6d4j-13" edge="1" parent="1" source="ok" style="edgeStyle=none;curved=1;rounded=0;curveGeometry=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0.454;entryY=0.017;entryDx=0;entryDy=0;entryPerimeter=0;fontSize=12;defaultLabelBackgroundColor=page;labelPadding=0 4;startSize=8;endSize=8;" target="rej" value="yes">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

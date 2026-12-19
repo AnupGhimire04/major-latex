@@ -1,0 +1,123 @@
+<mxfile host="app.diagrams.net">
+  <diagram id="fc03" name="features">
+    <mxGraphModel dx="1319" dy="2228" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1300" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" style="text;html=1;align=left;verticalAlign=middle;fontFamily=Times New Roman;fontSize=17;" value="&lt;b&gt;Feature extraction: traces → one row per wakeup&lt;/b&gt; (ml/neural_net/features.py)" vertex="1">
+          <mxGeometry height="30" width="700" x="20" y="-25" as="geometry" />
+        </mxCell>
+        <mxCell id="start" parent="1" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Start: &quot;features.py&quot;&amp;nbsp;" vertex="1">
+          <mxGeometry height="40" width="480" x="60" y="20" as="geometry" />
+        </mxCell>
+        <mxCell id="next" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Next capture" vertex="1">
+          <mxGeometry height="36" width="200" x="200" y="90" as="geometry" />
+        </mxCell>
+        <mxCell id="read" parent="1" style="shape=parallelogram;perimeter=parallelogramPerimeter;fixedSize=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Read switch, waking, wakeup CSVs + config.json (roles, family, load, block)" vertex="1">
+          <mxGeometry height="56" width="460" x="70" y="156" as="geometry" />
+        </mxCell>
+        <mxCell id="runs" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Per-CPU timeline:&amp;nbsp; length of every run (switch-in to switch-out)" vertex="1">
+          <mxGeometry height="50" width="440" x="80" y="242" as="geometry" />
+        </mxCell>
+        <mxCell id="bur" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Per task: join runs into bursts; a burst ends when the task blocks (voluntary switch-out, not running)" vertex="1">
+          <mxGeometry height="64" width="400" x="100" y="322" as="geometry" />
+        </mxCell>
+        <mxCell id="part" parent="1" style="rhombus;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Burst running when the&lt;br&gt;capture started?" vertex="1">
+          <mxGeometry height="90" width="300" x="150" y="416" as="geometry" />
+        </mxCell>
+        <mxCell id="dropb" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Drop it&lt;br&gt;(length unknown)" vertex="1">
+          <mxGeometry height="50" width="160" x="540" y="436" as="geometry" />
+        </mxCell>
+        <mxCell id="ev" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="&amp;nbsp;Attach the event the module predicts at: sched_waking, or sched_wakeup_new for a new task" vertex="1">
+          <mxGeometry height="50" width="480" x="60" y="550" as="geometry" />
+        </mxCell>
+        <mxCell id="hist" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Per-task history of earlier bursts: prev 1-3, EWMA 1/2 and 1/8, deviation, preempted share, sleep EWMA, ..." vertex="1">
+          <mxGeometry height="64" width="420" x="90" y="616" as="geometry" />
+        </mxCell>
+        <mxCell id="filt" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Keep only what the module handles: user threads, fair policy, not procwatch" vertex="1">
+          <mxGeometry height="50" width="400" x="100" y="710" as="geometry" />
+        </mxCell>
+        <mxCell id="cut" parent="1" style="rhombus;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Burst cut off by the&lt;br&gt;end of the capture?" vertex="1">
+          <mxGeometry height="90" width="300" x="150" y="790" as="geometry" />
+        </mxCell>
+        <mxCell id="cap" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Kept only if &amp;gt;= 12 ms&lt;br&gt;was observed" vertex="1">
+          <mxGeometry height="50" width="180" x="540" y="810" as="geometry" />
+        </mxCell>
+        <mxCell id="rows" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="One row per wakeup: 21 inputs + target log2(burst)" vertex="1">
+          <mxGeometry height="50" width="400" x="100" y="920" as="geometry" />
+        </mxCell>
+        <mxCell id="out" parent="1" style="shape=parallelogram;perimeter=parallelogramPerimeter;fixedSize=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Append &quot;capture.csv.zst&quot;" vertex="1">
+          <mxGeometry height="40" width="300" x="150" y="996" as="geometry" />
+        </mxCell>
+        <mxCell id="more" parent="1" style="rhombus;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="More captures?" vertex="1">
+          <mxGeometry height="80" width="240" x="180" y="1062" as="geometry" />
+        </mxCell>
+        <mxCell id="end" parent="1" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="Stop" vertex="1">
+          <mxGeometry height="40" width="280" x="160" y="1182" as="geometry" />
+        </mxCell>
+        <mxCell id="e0" edge="1" parent="1" source="start" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="next" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e1" edge="1" parent="1" source="next" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="read" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" edge="1" parent="1" source="read" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="runs" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e3" edge="1" parent="1" source="runs" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="bur" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e4" edge="1" parent="1" source="bur" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="part" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e5" edge="1" parent="1" source="ev" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="hist" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e6" edge="1" parent="1" source="hist" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="filt" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e7" edge="1" parent="1" source="filt" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="cut" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e8" edge="1" parent="1" source="rows" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="out" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e9" edge="1" parent="1" source="out" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="more" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1" edge="1" parent="1" source="part" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="dropb" value="yes">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2" edge="1" parent="1" source="part" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="ev" value="no">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="c1" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" value="yes">
+          <mxGeometry relative="1" x="0.1111" y="15" as="geometry">
+            <mxPoint as="offset" />
+            <mxPoint x="450" y="835" as="sourcePoint" />
+            <mxPoint x="540" y="835" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="c2" edge="1" parent="1" source="cut" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="rows" value="no">
+          <mxGeometry relative="1" y="10" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="c3" edge="1" parent="1" source="cap" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;exitX=0.5;exitY=1;entryX=1;entryY=0.5;" target="rows" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="m1" edge="1" parent="1" source="more" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;exitX=1;exitY=0.5;entryX=1;entryY=0.5;" target="next" value="yes">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="760" y="1102" />
+              <mxPoint x="760" y="108" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="m2" edge="1" parent="1" source="more" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;endFill=1;strokeColor=#000000;fontFamily=Times New Roman;fontSize=15;" target="end" value="no">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

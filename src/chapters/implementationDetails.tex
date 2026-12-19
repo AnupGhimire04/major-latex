@@ -1,83 +1,274 @@
 \chapter{IMPLEMENTATION DETAILS}
 
-The implementation has three parts: procwatch, the eBPF tracer that records scheduler events; a capture and dataset pipeline in Python; and burstnet\_kmod, the kernel module that runs the trained network. A benchmark harness drives experiment 01. This chapter describes each of these parts and the checks that tie them together.
+When a thread wakes, the scheduler can see how long it slept and how much CPU time it used on previous occasions. The duration of the burst that is about to begin becomes known only after the thread blocks again. This distinction determines how BurstNet is implemented. During training, the trace provides both the information available at wakeup and the eventual duration of the burst. During live operation, the kernel module must make its prediction using only the first part of that record.
 
-\section{Overview}
+This chapter describes the network first, then follows the seven flowcharts in Section~4.3 from the collection of scheduler events to the execution of the benchmarks. A common definition of a CPU burst connects the offline processing code to the kernel module.
 
-The aim of the implementation is to measure, for every wakeup on the machine, the CPU burst that follows and the state that was visible at the wakeup, and then to rebuild that state inside the kernel. procwatch therefore records switches, wakeups and exits rather than only context-switch durations. features.py rebuilds the module’s view from those events, and burstnet\_kmod keeps the same per-task history online. Because both sides compute the same inputs, the network trained offline can run in the kernel and its outputs can be compared wakeup by wakeup.
+\section{Network Architecture}
 
-\section{Kernel Space eBPF Tracer}
+BurstNet is a fully connected feedforward network with 21 inputs, two hidden layers of 32 neurons each and one output. The notation \(21\!-\!32\!-\!32\!-\!1\) gives the width of each layer in order. A single evaluation estimates how much CPU time one thread will consume between waking and blocking. The module supplies the thread's history as part of the input vector, so the same network can serve successive wakeups from different threads.
 
-procwatch is an eBPF program attached to five scheduler tracepoints through tp\_btf, so it reads typed task\_struct fields directly.
+\subsection{Information Available at Wakeup}
 
-\reportfigure{5-1}{Flowchart of the kernel space procwatch program}
+Consider a thread that wakes at regular intervals to perform a calculation. Its last few bursts give an indication of how much work it usually performs. If the thread has just been created, these measurements are unavailable. The scheduler can still provide its policy, its scheduling weight and the number of runnable tasks on the relevant CPU. BurstNet combines these observations in the input vector shown in Table~\ref{tab:burstnet-inputs}.
 
-For each event it reads the timestamp and CPU and fills a fixed-size record:
+\begin{table}[htbp]
+\centering
+\caption{Input positions used by the dataset builder and the kernel module}
+\label{tab:burstnet-inputs}
+\small
+\renewcommand{\arraystretch}{1.18}
+\begin{tabularx}{\linewidth}{@{}l p{.23\linewidth} X@{}}
+\toprule
+\textbf{Positions} & \textbf{Group} & \textbf{Values at the prediction point} \\
+\midrule
+1 & CPU state & Number of runnable tasks on the last CPU, or the assigned CPU for a new thread. \\
+2--3 & Current sleep & Time since the last stop and a flag indicating whether that stop was observed. \\
+4--7 & Wakeup & First wakeup, known waker, same process as the waker, and idle CPU at the wakeup source. \\
+8--10 & Scheduling & Load weight and indicators for the batch and idle scheduling policies. \\
+11--12 & History coverage & Availability of a completed burst and the number of earlier bursts. \\
+13--15 & Recent demand & Durations of the three most recent bursts, starting with the latest. \\
+16--18 & Burst statistics & Fast and slow moving averages and the smoothed absolute deviation from the slow average. \\
+19--21 & Interruptions and sleep & Smoothed fraction of preempted bursts, mean sleep duration and an indicator of uninterruptible sleep after the last burst. \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
-\begin{enumerate}
+Durations are measured in nanoseconds. The transformation \(\log_2(1+x)\) compresses large durations and counts while preserving zero. Scheduling weight uses \(\log_2 w\), so a weight of 1,024 gives an input of 10. Binary indicators take the value zero or one. An unavailable duration is stored as zero. The associated history and sleep indicators allow the network to distinguish a missing observation from a measured short interval.
 
-\item sched\_switch: the leaving task’s pid, thread group, name, priority, policy, state and total CPU time so far, the entering task’s identity, and the run-queue length.
+The two burst averages respond at different rates to changes in demand. If \(b\) is the latest completed burst and \(m\) is the previous average, the update is
+\begin{equation}
+m_{\mathrm{new}}=m+\alpha(b-m).
+\end{equation}
+The first completed burst initialises both averages. The fast average uses \(\alpha=1/2\), while the slow average uses \(\alpha=1/8\). For example, if both averages are initially 2~ms and the next burst lasts 6~ms, the updated values are 4~ms and 2.5~ms. The difference gives the network an indication of a recent change in the thread's behaviour.
 
-\item sched\_waking: the woken task, its waker, the CPU it last ran on, that CPU’s run-queue length, nice level, policy and kernel-thread flag.
+\subsection{Forward Computation}
 
-\item sched\_wakeup and sched\_wakeup\_new: where the task was queued and whether it is newly forked.
+Each input \(x_j\) is centred and scaled using its training mean \(\mu_j\) and standard deviation \(\sigma_j\). A zero standard deviation is replaced by one to avoid division by zero. These statistics are saved with the model and used for all subsequent inputs. With \(z_j=(x_j-\mu_j)/\sigma_j\), the network computes
+\begin{align}
+\mathbf{h}_1 &= \operatorname{ReLU}(W_1\mathbf{z}+\mathbf{b}_1),\\
+\mathbf{h}_2 &= \operatorname{ReLU}(W_2\mathbf{h}_1+\mathbf{b}_2),\\
+\hat{y} &= W_3\mathbf{h}_2+b_3.
+\end{align}
+Each hidden neuron forms a weighted sum of the preceding layer, adds a bias and applies the rectified linear unit, \(\operatorname{ReLU}(u)=\max(0,u)\). The second hidden layer combines the 32 responses produced by the first. The linear output gives a single estimate of the base-two logarithm of the burst duration in nanoseconds.
 
-\item sched\_process\_exit: the exiting task and its total CPU time.
+For example, an output of 20 corresponds to \(2^{20}=1{,}048{,}576\)~ns, or approximately 1.05~ms. An error of one unit on this scale corresponds to a factor of two in duration. This gives the same loss to a prediction of 1~ms for a 2~ms burst as to a prediction of 4~ms for an 8~ms burst.
 
-\end{enumerate}
+\subsection{Parameter Count and Computational Cost}
 
-The record is reserved in a ring buffer and submitted; if no space is free the event is counted as dropped. Bursts are not computed in the kernel: the program only records events, so that the full timeline can be rebuilt and checked offline.
+A dense layer with \(p\) inputs and \(q\) outputs has \(pq\) weights and \(q\) biases. Each weight contributes one multiply--accumulate operation (MAC) to a forward pass. Table~\ref{tab:burstnet-layers} accounts for the three layers separately.
 
-\section{Trace Tables}
+\begin{table}[H]
+\centering
+\caption{Trainable parameters and operations per BurstNet prediction}
+\label{tab:burstnet-layers}
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lcrrrr@{}}
+\toprule
+\textbf{Layer} & \textbf{Inputs $\to$ outputs} & \textbf{Weights} & \textbf{Biases} & \textbf{Parameters} & \textbf{MACs} \\
+\midrule
+Hidden 1 & \(21\to32\) & 672 & 32 & 704 & 672 \\
+Hidden 2 & \(32\to32\) & 1,024 & 32 & 1,056 & 1,024 \\
+Output & \(32\to1\) & 32 & 1 & 33 & 32 \\
+\midrule
+\textbf{Total} & & \textbf{1,728} & \textbf{65} & \textbf{1,793} & \textbf{1,728} \\
+\bottomrule
+\end{tabular*}
+\end{table}
 
-Each capture produces four event tables and metadata.
+The 21 means and 21 scale factors are fixed statistics and contribute no trainable parameters. In the kernel representation, each weight occupies four bytes and each bias occupies eight. The parameter arrays therefore require \(1{,}728\times4+65\times8=7{,}432\) bytes. Lookup tables and each thread's history require additional storage.
 
-\subsection{Event Tables}
+The module times the construction of the inputs and the network evaluation together. The measured time per prediction was 545~ns during the live comparison with the tracer, 617~ns during desktop use and 680--870~ns during benchmarking. At 870~ns, a prediction takes approximately \(0.35\,\%\) of the shortest permitted request of 250,000~ns. The total CPU time spent on inference also depends on how frequently threads wake.
 
-switch.csv, waking.csv, wakeup.csv and exit.csv hold one line per event, compressed with zstd. A meta.txt records the kernel, CPU count and procwatch’s own process id, so its events can be excluded, and config.json records every parameter, the seed and the role of every process started.
+\section{Workload Capture}
 
-\subsection{Example Burst}
+Figure~\ref{fig:flow-capture} follows one invocation of \texttt{collect.py}. Its unit of work is a capture, a 90-second recording of a foreground workload running under a specified background load. The program groups captures into blocks so that each combination of workload and load level can be repeated under comparable conditions.
 
-In capture b1-periodic-100, thread 70391 was woken by a sibling thread, ran 2,825,145 ns, was preempted, and then ran 2,425,425 ns more before sleeping. Its burst is therefore 5,250,570 ns, with one preemption in the middle; the 21,218 ns between wakeup and first run is waiting, not burst.
+\subsection{Planning a Capture Block}
 
-\section{Capture Harness}
+The six workload families exercise different patterns of CPU use. A binutils build keeps compiler processes busy for extended intervals. Periodic threads alternate between computation and sleep, while \texttt{schbench} workers wake to service requests. Message passing, disk reads and interactive graphics introduce further wakeups associated with communication, I/O and frame production.
 
-The capture harness applies a fixed machine profile after every boot: turbo off, performance governor, HWP dynamic boost off and SMT on. Before each capture machine.begin checks the profile, waits until other CPU use is below 10 \% (re-measured for up to 30 s) and the package is at or below 40 $^\circ$C, and writes system.json. procwatch then starts at nice $-$10, followed by the background and foreground, and records 90 s. Captures with dropped events, failed checks or throttling are re-run; all 97 were accepted.
+The runner pairs each family with nominal loads of 50, 100 and 200\,\%, giving 18 combinations per block. It shuffles the combinations with a fixed seed so that a gradual change in machine temperature does not consistently affect the same workload. Five blocks supply 90 captures. The final block includes another six captures at 150\,\% load and one mixed workload, bringing the total to 97. The seven additional captures test how the model behaves under conditions excluded from training.
 
-\reportfigure{5-2}{User space procwatch reader and capture harness}
+\subsection{Preparing and Recording a Run}
 
-\section{Kernel Module Implementation}
+Before starting a capture, the runner checks whether an accepted recording already exists for that combination in the current block. This allows an interrupted block to resume. For workloads involving compilation, the runner restores the source tree so that an earlier build cannot reduce the work required. It clears the page cache and calls \texttt{machine.py} to check the kernel and CPU settings, verify low background activity and wait for the processor temperature to fall to the \(40\,^{\circ}\mathrm{C}\) threshold. The machine state is recorded in \texttt{system.json}.
 
-burstnet\_kmod registers probes on sched\_waking, sched\_wakeup\_new and sched\_switch. On each switch it updates the per-task history kept in a fixed pool: previous bursts, moving averages, sleep times and preemption share. On each wakeup it builds the 21 inputs, runs the network in integer arithmetic, clamps the result to [min\_us, max\_us] and writes it to se.slice. The parameters dry\_run, min\_us and max\_us select the treatment. On unload it restores the default request of every task it touched.
+The tracer starts first so that it observes the creation and initial wakeups of the workload threads. Next, \texttt{stress-ng} starts 2, 6, 10 or 14 continuously runnable workers. On the eight-CPU machine, these workers and the foreground demand together give the four nominal load levels. The foreground program runs under the invoking user's account. Its start marks the beginning of the 90-second interval.
 
-\section{Fixed-Point Export and Parity Checks}
+At the end of the interval, the runner stops the foreground and background sessions, including child processes such as compiler instances, and closes the tracer. It saves the process identifiers and their roles in \texttt{config.json} and compresses the event tables with \texttt{zstd}. A change in machine state, CPU throttling, an early workload exit or a lost event invalidates the recording. The runner retains the failed attempt for inspection and assigns a new identifier to the retry.
 
-export\_kernel\_model.py writes the weights as a C header in Q8, Q14 and Q22 fixed point. The integer network was checked against the float model in Python, the header was compiled in user space and compared with the Python integer model, and the module was finally compared live with features.py on the same wakeups.
+\section{Scheduler Event Tracing}
 
-\section{Benchmark Harness}
+The two branches in Figure~\ref{fig:flow-tracer} operate concurrently. The kernel branch records an event as it occurs. The user-space branch reads the records in batches and writes them to disk. A shared ring buffer allows the kernel to submit a record while the reader is still processing earlier events.
 
-benchmark/exp01.py performs one run at a time: restore state, pass the machine gates, load the module with the treatment’s parameters, start stress-ng and wait 5 s, run the benchmark while reading counters, then unload everything and write config.json and metrics.json. Runs with a wrong module state, a failed benchmark or a failed check are rejected.
+\subsection{Recording Events in the Kernel}
 
-\section{Software Components}
+The user-space program \texttt{procwatch.c} uses \texttt{libbpf} to load the programs in \texttt{procwatch.bpf.c} and attach them to five scheduler tracepoints. Typed access to the kernel's task structures lets the tracer associate an event with a thread, its process and its scheduling policy. Each event carries a timestamp in nanoseconds and the CPU on which the event occurred.
 
-The implementation makes use of the following software technologies:
+The distinction between waking and running is essential. A thread can be ready to execute while another thread still occupies the CPU. The tracer uses \texttt{sched\_waking} to identify the start of an ordinary wakeup and record the waker and run-queue state. The \texttt{sched\_wakeup} event identifies where the thread was queued. For a newly created task, \texttt{sched\_wakeup\_new} provides the first prediction point.
 
-\begin{itemize}
+The \texttt{sched\_switch} event identifies the outgoing and incoming threads and records the state of the outgoing thread. This state allows the dataset builder to distinguish preemption from blocking. Finally, \texttt{sched\_process\_exit} marks the end of a task's lifetime. The tracer filters its own activity but retains every context switch, including switches involving the reader. Omitting one of those switches could incorrectly assign the reader's CPU time to another thread.
 
-\item Linux eBPF with tp\_btf scheduler tracepoints
+\subsection{Transferring and Checking Records}
 
-\item libbpf and the BPF ring buffer
+For each retained event, the eBPF program reserves space in the ring buffer, fills the record and submits it. If the buffer is full, the program increments a counter on the current CPU. This counter matters because even a single missing switch can leave the start or end of a run unknown.
 
-\item POSIX threads for the CSV reader
+The reader polls the buffer with a timeout of 100~ms and routes records to \texttt{switch.csv}, \texttt{waking.csv}, \texttt{wakeup.csv} or \texttt{exit.csv}. Both forms of successful wakeup share the wakeup table. When recording stops, the reader drains the remaining entries and writes the kernel version, CPU count, clock offsets and event totals to \texttt{meta.txt}. The capture runner reads the drop counts before accepting the trace.
 
-\item zstd compression
+\section{Burst Reconstruction and Feature Extraction}
 
-\item Python, pandas and NumPy (features.py)
+The input to \texttt{features.py} is a sequence of events ordered by time. Its output is a table in which each row describes one eligible wakeup and the burst that followed it. Figure~\ref{fig:flow-features} shows why the program first follows each CPU and then follows each thread.
 
-\item PyTorch for training
+\subsection{From CPU Runs to Thread Bursts}
 
-\item Loadable kernel module with fixed-point inference
+On a given CPU, a switch-in marks the start of a run and the corresponding switch-out marks its end. Subtracting the two timestamps gives the execution time for that run. The program then groups the runs by thread so it can follow a burst across preemptions and changes of CPU. If a thread remains runnable after switching out, the next run contributes to the same burst. A switch-out that leaves the thread blocked closes the burst.
 
-\end{itemize}
+For example, thread 70391 in capture \texttt{b1-periodic-100} waited 21,218~ns after waking before it first ran. It then executed for 2,825,145~ns, was preempted and executed for another 2,425,425~ns before sleeping. The measured duration was
+\begin{equation}
+D=2{,}825{,}145+2{,}425{,}425=5{,}250{,}570~\mathrm{ns}.
+\end{equation}
+Both the initial wait and the interval spent waiting after preemption are excluded. The resulting row describes a single burst of approximately 5.25~ms. Its preemption contributes to the history available at the following wakeup.
 
-Together, these components link tracing, offline learning and in-kernel inference into one reproducible pipeline.
+\subsection{Aligning Inputs with the Target}
+
+For each burst, the program locates the wakeup at which the module would have made its prediction. It reads the current task and CPU information and combines it with the thread's previously completed bursts. In the example above, the 5.25~ms measurement is the target for the current row. Only after that burst ends can its duration enter the list of recent bursts. This ordering prevents the answer from entering the inputs used to predict it.
+
+The program retains user threads scheduled under \texttt{SCHED\_OTHER}, \texttt{SCHED\_BATCH} or \texttt{SCHED\_IDLE}. It excludes kernel threads and the tracer. For a duration \(D\) expressed in nanoseconds, the target is
+\begin{equation}
+y=\log_2\!\left(\min\!\left(12{,}000{,}000,\max(250{,}000,D)\right)\right).
+\end{equation}
+The bounds reflect the range of requests the module can issue. A 100~\(\mu\)s burst and a 200~\(\mu\)s burst therefore have the same target, since both lead to the minimum request.
+
+A burst already in progress when recording starts is discarded because its wakeup is missing. At the other end of the trace, an unfinished burst can still have a known target. Once 12~ms of CPU time has been observed, additional execution cannot increase the target. Shorter unfinished bursts are discarded. Each capture produces a compressed table of the retained examples, giving 88.1 million rows across the complete dataset.
+
+\section{Training and Model Selection}
+
+Figure~\ref{fig:flow-training} shows two nested loops in \texttt{train.py}. The inner loop updates the weights of one network and checks its progress after each epoch. The outer loop repeats the procedure for each candidate architecture. The validation data guide both decisions, leaving the test captures available for the final comparison.
+
+\subsection{Partitioning and Sampling the Dataset}
+
+Wakeups recorded a few milliseconds apart often belong to the same thread and share most of their history. Assigning individual rows to different partitions could therefore place nearly identical examples in training and testing. The program assigns complete captures to partitions using their block identifiers. Table~\ref{tab:burstnet-partitions} gives the number of examples used after sampling.
+
+\begin{table}[H]
+\centering
+\caption{Capture assignments and sampled wakeups}
+\label{tab:burstnet-partitions}
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrr@{}}
+\toprule
+\textbf{Partition} & \textbf{Source} & \textbf{Captures} & \textbf{Wakeups} \\
+\midrule
+Training & Blocks 1--3 & 54 & 922,226 \\
+Validation & Block 4 & 18 & 193,892 \\
+Standard test & Block 5, original loads & 18 & 2,876,244 \\
+Unseen load & Block 5, 150\,\% & 6 & 932,616 \\
+Mixed workload & Block 5, combined families & 1 & 200,000 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+A workload that exchanges many short messages may generate far more wakeups than a compilation of the same duration. To limit this imbalance, the sampler allocates up to 60,000 training examples to each combination of family and load, distributed across its captures. A single process can contribute at most 10\,\% of a capture's allocation. Validation uses a smaller allowance of 12,000 examples per combination. The test sampler draws uniformly from each capture, retaining at most 200,000 rows.
+
+\subsection{Updating and Selecting the Weights}
+
+Training uses PyTorch with random seed zero. At each epoch the program shuffles the training examples and processes batches of 1,024. For a batch of \(N\) examples, it computes the mean absolute error in log duration,
+\begin{equation}
+\mathcal{L}=\frac{1}{N}\sum_{i=1}^{N}\left|\hat{y}_i-y_i\right|.
+\end{equation}
+AdamW updates the parameters with a learning rate of \(10^{-3}\) and weight decay of \(10^{-4}\). The loss uses the raw network output during training so that a prediction outside the permitted request range still produces a gradient. During validation the program applies the request bounds to evaluate the prediction as it would be used in the kernel.
+
+After each epoch, the trainer saves the weights if validation loss improves by at least \(10^{-4}\) and resets the count of epochs without improvement. Training stops after eight consecutive epochs without such an improvement or after 100 epochs. Restoring the saved weights returns the model to its best recorded validation performance.
+
+The four candidates used one hidden layer of 8 or 16 neurons, or two hidden layers with 16 or 32 neurons each. The deployed \(21\!-\!32\!-\!32\!-\!1\) network recorded the lowest validation error, 0.1913 in \(\log_2\) units. The trainer saves the weights, input statistics, configuration and training log together. The test procedure compares the model with the default request, the previous burst, moving averages and other baselines. It computes the error separately for each workload family and gives each family equal weight in the overall score.
+
+\section{Fixed-Point Model Export}
+
+The training program represents weights and activations as floating-point values. The wakeup handler evaluates the same sequence of layers using integers. Figure~\ref{fig:flow-export} follows the conversion performed by \texttt{export\_kernel\_model.py}, from reading the saved model to building the loadable module.
+
+\subsection{Combining Standardisation with the First Layer}
+
+The first layer normally receives 21 standardised inputs. Applying the same transformation at every wakeup would repeat the subtraction and division for every feature. Since the training statistics are fixed, the exporter can incorporate them into the first layer once. For neuron \(i\) and input \(j\), it calculates
+\begin{equation}
+W'_{ij}=\frac{W_{ij}}{\sigma_j},\qquad
+b'_i=b_i-\sum_{j=1}^{21}W'_{ij}\mu_j.
+\end{equation}
+Multiplying the original feature vector by \(W'\) and adding \(b'\) gives the same first-layer sum as standardising the features before the multiplication, up to numerical rounding. The module can therefore pass the features directly to the exported first layer.
+
+\subsection{Integer Arithmetic and Verification}
+
+The exporter represents inputs and hidden activations in Q8 format, which stores eight fractional bits. For example, the value 1.5 is represented by the integer \(1.5\times256=384\). Weights use 14 fractional bits. Their products with Q8 inputs have 22 fractional bits, so the module can add a Q22 bias directly to the accumulated products. Each neuron accumulates its sum in a 64-bit integer and shifts the result right by 14 bits to return to Q8. The two hidden layers then apply ReLU.
+
+Two lookup tables, each with 256 entries, support the logarithmic feature transformation and the conversion of the output back to a duration. The exporter writes the tables, weights and biases to \texttt{burstnet\_model.h}. Building \texttt{burstnet.ko} incorporates these values into the module. Deploying a new set of weights requires regenerating the header and rebuilding the module.
+
+Verification proceeds in three stages so that a disagreement can be traced to its source. First, the exporter compares floating-point and integer predictions on a 5\,\% sample of approximately 4.4 million wakeups. This measures the effect of rounding. Next, a user-space C program evaluates the generated header on 50,000 recorded and synthetic inputs and compares the outputs with the Python integer implementation. Finally, the tracer records wakeups while the module is active. Reconstructing the same inputs offline checks whether the two implementations agree on event timing and task history as well as arithmetic.
+
+\section{In-Kernel Inference}
+
+The two branches of Figure~\ref{fig:flow-inference} share a history entry for each thread. The wakeup handler reads that entry to predict the next burst. The context-switch handler measures the execution that follows and updates the entry when the burst ends. Together they reproduce the event ordering used by \texttt{features.py}.
+
+\subsection{Prediction and Request Assignment}
+
+At \texttt{sched\_waking}, or \texttt{sched\_wakeup\_new} for a newly created thread, the module checks the task type and scheduling policy. It looks up the history of an eligible thread and allocates an entry if necessary. If the thread already has an active burst, a further wakeup indication leaves the current measurement intact. This prevents a second prediction from restarting the burst midway through execution.
+
+For a new burst, the handler records the waker and computes the elapsed sleep time from the last recorded stop. It combines these observations with the queue length, scheduling attributes and history in Table~\ref{tab:burstnet-inputs}. The integer network evaluates the resulting vector and converts the output into a request \(r\) in nanoseconds,
+\begin{equation}
+r=\min\!\left(r_{\max},\max\!\left(r_{\min},2^{\hat{y}}\right)\right).
+\end{equation}
+The parameters \texttt{min\_us} and \texttt{max\_us} specify the limits in microseconds. Their default values are 250 and 12,000. In dry-run mode the handler records the prediction and returns before modifying the task.
+
+For a task that is off the run queue, the module writes the request to \texttt{se.slice} before enqueueing. EEVDF can then use it when calculating the virtual deadline. A sleeping task may still be queued because of delayed dequeue. In that case the module stores the request in the history entry and applies it at the next switch-in, where it becomes available for the next deadline calculation.
+
+\subsection{Accounting at a Context Switch}
+
+At each switch, the module subtracts the outgoing thread's recorded start time from the current timestamp and adds the difference to its accumulated CPU time. A preempted thread retains its partial total. When it resumes, timing starts again from the new switch-in. In the earlier example, the module would retain the first 2.825~ms across the interruption and add the remaining 2.425~ms when the thread blocks.
+
+Blocking closes the burst. The module moves the latest duration into the three-entry history, updates the moving averages and records whether the burst included a preemption or ended in uninterruptible sleep. It also records the time needed to measure the next sleep interval. For the incoming thread, it starts the run timer and applies any pending request. A task exit releases the corresponding history entry. Unloading the module restores the default request for the surviving tasks it modified.
+
+\section{Benchmark Execution}
+
+The final flowchart, Figure~\ref{fig:flow-benchmark}, describes the execution of one experimental block by \texttt{exp01.py}. The purpose of the experiment is to separate the cost of computing predictions from the effect of changing requests. A further comparison examines whether assigning every thread a short request produces the same behaviour as predicting a separate request for each wakeup.
+
+\subsection{Configuring the Treatments}
+
+The runner pairs each of four benchmarks with two load levels. For each of these eight combinations it applies the four configurations in Table~\ref{tab:burstnet-treatments}. One complete block therefore contains 32 accepted runs. Five blocks provide 160 runs, with a fixed random seed for each block determining the order of execution.
+
+\begin{table}[H]
+\centering
+\caption{Module settings for the four benchmark treatments}
+\label{tab:burstnet-treatments}
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{@{}l X X@{}}
+\toprule
+\textbf{Treatment} & \textbf{Module configuration} & \textbf{Request used by EEVDF} \\
+\midrule
+A & Module unloaded & Default 2.8~ms \\
+A$'$ & \texttt{dry\_run=1} & Default 2.8~ms with inference active \\
+B & Normal operation & Predicted duration limited to 0.25--12~ms \\
+C & \texttt{min\_us=250} and \texttt{max\_us=250} & Constant 0.25~ms for eligible threads \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Treatment C uses the same request calculation as B. Setting both bounds to 250~\(\mu\)s forces every prediction to produce the same final value. This allows the comparison between B and C to isolate the effect of varying the request with the predicted burst.
+
+\subsection{Running and Validating a Benchmark}
+
+Before each run, the runner checks for a previously accepted result, clears the page cache and verifies that the preceding run has unloaded its module. For compilation it also restores the build tree. After the machine passes the same configuration and temperature checks used during capture, the runner saves the settings and loads the module if the treatment requires it.
+
+Six background workers produce the nominal 100\,\% load and fourteen produce the 200\,\% load. The runner allows five seconds for the workers to settle. The request, graphics and periodic benchmarks then have a five-second warm-up followed by 30 seconds of measurement. For compilation, the runner measures the elapsed time of the complete build. Alongside the application measurements it records context switches per second, CPU time received by the background workers and the module's prediction and request counters.
+
+These counters provide a direct check on the treatment. A dry run must leave the number of requests written at zero. Under B and C, a zero count would indicate that the intended intervention never took effect. The runner also rejects a failed benchmark, premature termination of the background load, processor throttling or an invalid machine state. It saves the logs and \texttt{metrics.json}, unloads the module and schedules any rejected run for a new attempt.
+
+\subsection{Comparing the Accepted Runs}
+
+The analysis script, \texttt{analyze\_exp01.py}, retains one accepted result per treatment, benchmark, load and block. Comparing A$'$ with A measures the overhead of the module. Comparing B and C separately with A$'$ measures the effects of applying the two request policies. The direct comparison of B with C then tests the contribution of prediction.
+
+For \texttt{schbench}, the primary measure is the 99th percentile of request latency, with requests per second as a check on throughput. The graphics benchmark pairs the 99th percentile of frame time with average frame rate. The periodic benchmark pairs the 99th percentile of wakeup lateness with the fraction of missed periods. Compilation uses total build time. The additional measures help identify cases in which an apparent latency improvement comes at a cost elsewhere.
+
+For each comparison the script divides the median of the five treatment measurements by the median of the five reference measurements. A latency ratio of 0.83, for example, means that the treatment reduced median latency by 17\,\% across blocks. The script resamples the measurements with replacement 10,000 times using seed one and recomputes the ratio to obtain a 95\,\% bootstrap confidence interval.
+
+A deterioration of more than 5\,\% in a guard metric classifies the comparison as harmful. Otherwise, an interval containing one is recorded as no detectable change. If the interval excludes one, the direction of the primary metric determines whether the treatment helped or hurt. The script writes the comparisons to tables and \texttt{analysis.json}, which supply the benchmark results discussed in Chapter~6.
